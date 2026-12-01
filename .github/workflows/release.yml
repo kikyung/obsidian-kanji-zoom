@@ -40,7 +40,7 @@ jobs:
       # Signed proof that these files were built by this workflow from this commit
       # (shown as "artifact attestations" on GitHub and checked by the community directory)
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             main.js
