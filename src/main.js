@@ -12,6 +12,7 @@ const obsidian = require("obsidian");
 const {
   Plugin,
   Modal,
+  ItemView,
   MarkdownView,
   MarkdownRenderer,
   Component,
@@ -33,6 +34,8 @@ const DEFAULT_SETTINGS = {
   showMeanings: true,
   meaningLang: "auto", // auto | en | fr | es | pt
   showKorean: null, // null = auto (on only when Obsidian is in Korean)
+  searchFolder: "", // kanji list: notes to search ("" = whole vault)
+  listGroup: "status", // kanji list grouping: status | recent | frequent
 };
 
 const MEANING_LANGS = {
@@ -85,8 +88,58 @@ const STRINGS = {
     auto: "Auto (Obsidian language)",
     sKorean: "Show Korean reading",
     sKoreanDesc: "Show the Korean (hanja) reading of each kanji, e.g. 参 → 삼, 참.",
+    sBackup: "Back up the kanji list",
+    sBackupDesc: "Export writes your kanji list to a note in the vault, so it is backed up and synced with your notes. Import reads it back and merges it: for each kanji the newer record wins, nothing is deleted.",
+    exportBtn: "Export",
+    importBtn: "Import",
+    cmdExport: "Export kanji list to a note",
+    cmdImport: "Import kanji list from a note",
+    exportFile: "Kanji list.md",
+    exportTitle: "Kanji list",
+    exportIntro: "Exported by Kanji Zoom. Export rewrites this note; import reads the data block at the bottom. Keep that block as it is.",
+    exportHead: ["Kanji", "Status", "Added"],
+    exported: (path, n) => `Exported ${n} kanji to “${path}”.`,
+    imported: (a, u) => `Imported: ${a} added, ${u} updated.`,
+    importNothing: "Nothing to import: no exported kanji list found. Open the exported note or export first.",
+    importBad: "This note's kanji list data is damaged, so nothing was imported.",
     sSupport: "Support",
     sSupportDesc: "If this plugin helps your study, you can buy me a coffee ☕",
+    listTitle: "Kanji list",
+    cmdList: "Open kanji list",
+    openList: "Kanji list",
+    loading: "Loading…",
+    groupBy: "Group by",
+    modes: { status: "Status", recent: "Recently added", frequent: "Most seen" },
+    remove: "Remove from list",
+    legend: "Number on a card = notes it appears in",
+    cardLabel: (k, st, n) => `${k}, ${st}, in ${n} note${n === 1 ? "" : "s"}`,
+    showMeaning: "Show meaning",
+    noFolder: (f) => `No notes found in “${f}”. Check “Notes to search” in the settings.`,
+    openNote: "Open note",
+    hideMeaning: "Hide meanings",
+    refresh: "Refresh",
+    indexing: (d, n) => `Reading notes… ${d}/${n}`,
+    back: "Back to list",
+    listEmpty: "Your kanji list is empty. Open a note in the Kanji Zoom viewer, hover a kanji and press ☆ Add.",
+    pickOne: "Pick a kanji to see its words and example sentences.",
+    seenIn: (n) => (n === 1 ? "In 1 note" : `In ${n} notes`),
+    words: "Words in your notes",
+    pos: { all: "All", noun: "Nouns", verb: "Verbs", adj: "Adjectives", other: "Other" },
+    noWords: "No words with this kanji in your notes yet.",
+    examples: "Example sentences",
+    noExamples: "No example sentences in your notes yet.",
+    sFolder: "Notes to search",
+    sFolderDesc: "Folder the kanji list reads for words and example sentences. Leave empty for the whole vault.",
+    starOff: "☆ Add",
+    starOn: "★ Added",
+    starTitle: "Add this kanji to your kanji list",
+    statusGroup: "Study status",
+    status: { new: "New", learning: "Learning", known: "Known" },
+    notices: {
+      loadFailed: "Kanji Zoom could not read its saved data, so it will not save any changes until it can. Nothing has been lost.",
+      saveFailed: "Kanji Zoom could not save. Your change is kept for now and will be saved with the next change.",
+      studyLocked: "Kanji Zoom cannot read your kanji list (it is damaged or from a newer version). It is kept unchanged; update the plugin to edit it.",
+    },
   },
   ko: {
     open: "한자 확대 보기 (Kanji Zoom)",
@@ -122,8 +175,58 @@ const STRINGS = {
     auto: "자동 (옵시디언 언어)",
     sKorean: "한국 한자음 표시",
     sKoreanDesc: "한자의 한국 한자음 표시 (예: 参 → 삼, 참)",
+    sBackup: "한자장 백업",
+    sBackupDesc: "내보내기는 한자장을 볼트 안 노트로 저장해 노트와 함께 백업·동기화되게 해요. 가져오기는 그 노트를 읽어 지금 한자장과 합쳐요. 한자마다 더 최근 기록이 남고, 지워지는 건 없어요.",
+    exportBtn: "내보내기",
+    importBtn: "가져오기",
+    cmdExport: "한자장을 노트로 내보내기",
+    cmdImport: "노트에서 한자장 가져오기",
+    exportFile: "한자장.md",
+    exportTitle: "한자장",
+    exportIntro: "Kanji Zoom이 내보낸 노트예요. 내보낼 때마다 새로 써지고, 가져오기는 맨 아래 데이터 블록을 읽어요. 그 블록은 고치지 마세요.",
+    exportHead: ["한자", "상태", "담은 날"],
+    exported: (path, n) => `한자 ${n}개를 “${path}”에 내보냈어요.`,
+    imported: (a, u) => `가져왔어요: 새로 ${a}개, 갱신 ${u}개.`,
+    importNothing: "가져올 한자장이 없어요. 내보낸 노트를 열거나 먼저 내보내기를 하세요.",
+    importBad: "이 노트의 한자장 데이터가 손상돼 가져오지 않았어요.",
     sSupport: "후원",
     sSupportDesc: "공부에 도움이 되셨다면 커피 한 잔 후원해 주세요 ☕",
+    listTitle: "한자장",
+    cmdList: "한자장 열기",
+    openList: "한자장",
+    loading: "불러오는 중…",
+    groupBy: "묶기",
+    modes: { status: "상태", recent: "최근 담음", frequent: "자주 나옴" },
+    remove: "한자장에서 빼기",
+    legend: "카드의 숫자 = 나온 노트 수",
+    cardLabel: (k, st, n) => `${k}, ${st}, ${n}개 노트에 나옴`,
+    showMeaning: "뜻 보기",
+    noFolder: (f) => `“${f}” 폴더에서 노트를 찾지 못했어요. 설정의 ‘찾을 폴더’를 확인하세요.`,
+    openNote: "노트 열기",
+    hideMeaning: "뜻 가리기",
+    refresh: "새로고침",
+    indexing: (d, n) => `노트 읽는 중… ${d}/${n}`,
+    back: "목록으로",
+    listEmpty: "한자장이 비어 있어요. 노트를 확대 뷰어로 열고 한자에 커서를 올린 뒤 ☆ 담기를 누르세요.",
+    pickOne: "한자를 고르면 단어와 예문이 보여요.",
+    seenIn: (n) => `${n}개 노트에 나옴`,
+    words: "내 노트의 단어",
+    pos: { all: "전체", noun: "명사", verb: "동사", adj: "형용사", other: "기타" },
+    noWords: "아직 이 한자가 들어간 단어가 노트에 없어요.",
+    examples: "예문",
+    noExamples: "아직 노트에 예문이 없어요.",
+    sFolder: "찾을 폴더",
+    sFolderDesc: "한자장이 단어와 예문을 찾을 폴더예요. 비워 두면 볼트 전체를 찾아요.",
+    starOff: "☆ 담기",
+    starOn: "★ 담음",
+    starTitle: "이 한자를 한자장에 담기",
+    statusGroup: "학습 상태",
+    status: { new: "새로 담음", learning: "익히는 중", known: "외움" },
+    notices: {
+      loadFailed: "Kanji Zoom이 저장된 데이터를 읽지 못해, 읽을 수 있을 때까지 변경 내용을 저장하지 않아요. 잃어버린 데이터는 없어요.",
+      saveFailed: "Kanji Zoom이 저장하지 못했어요. 변경 내용은 기억해 두었다가 다음 변경 때 함께 저장해요.",
+      studyLocked: "한자장 데이터를 읽을 수 없어요(손상됐거나 더 새 버전에서 만들어짐). 그대로 보존하니, 수정하려면 플러그인을 업데이트하세요.",
+    },
   },
 };
 
@@ -178,6 +281,267 @@ const KANJI_CHAR_G = new RegExp(`[${KANJI_CLASS}]`, "g");
 // 参加(さんか) / 参加（さんか）
 const READING_SRC = `([${KANJI_CLASS}]+)[（(]([${KANA_CLASS}]+)[)）]`;
 const readingRe = () => new RegExp(READING_SRC, "g");
+const KANA_ONLY = new RegExp(`^[${KANA_CLASS}]+$`);
+const TAIL_READING = new RegExp(`[（(]([${KANA_CLASS}]+)[)）]\\s*$`);
+
+/* ------------------------------------------------------------------ */
+/* Saved data: settings + kanji list (data.json)                        */
+/* ------------------------------------------------------------------ */
+
+const STUDY_VERSION = 1;
+const STUDY_STATUSES = ["new", "learning", "known"];
+const ENTRY_STATUSES = STUDY_STATUSES.concat("removed");
+const NOT_STUDYABLE = /[々〆ヶ]/;
+
+/** One kanji character that can go in the kanji list (not 々〆ヶ). */
+function isStudyKanji(k) {
+  return typeof k === "string" && Array.from(k).length === 1 && IS_KANJI.test(k) && !NOT_STUDYABLE.test(k);
+}
+
+const isPlainObject = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+const isNum = (n) => typeof n === "number" && isFinite(n);
+
+/**
+ * data.json "study" value → { ok, kanji }. A missing value is an empty list.
+ * Anything this version does not fully understand is { ok: false }: the caller
+ * must keep it untouched instead of replacing it.
+ */
+function parseStudy(raw) {
+  if (raw === undefined || raw === null) return { ok: true, kanji: {} };
+  if (!isPlainObject(raw) || raw.v !== STUDY_VERSION || !isPlainObject(raw.kanji)) return { ok: false };
+  const kanji = {};
+  for (const k of Object.keys(raw.kanji)) {
+    const e = raw.kanji[k];
+    if (!isStudyKanji(k) || !isPlainObject(e) || ENTRY_STATUSES.indexOf(e.status) < 0 || !isNum(e.added) || !isNum(e.updated)) {
+      return { ok: false };
+    }
+    kanji[k] = { status: e.status, added: e.added, updated: e.updated };
+  }
+  return { ok: true, kanji };
+}
+
+/** Per kanji, the newer change wins; on a tie the file wins. */
+function mergeStudy(mem, file) {
+  const out = {};
+  for (const k of Object.keys(file)) out[k] = Object.assign({}, file[k]);
+  for (const k of Object.keys(mem)) {
+    if (!out[k] || mem[k].updated > out[k].updated) out[k] = Object.assign({}, mem[k]);
+  }
+  return out;
+}
+
+function sameStudy(a, b) {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every(
+    (k) => b[k] && a[k].status === b[k].status && a[k].added === b[k].added && a[k].updated === b[k].updated
+  );
+}
+
+const EXPORT_FENCE = "kanji-zoom";
+const EXPORT_BLOCK = new RegExp("```" + EXPORT_FENCE + "\\s*\\n([\\s\\S]*?)\\n```");
+
+/** Kanji list → a note: a table to read, and a data block import reads back. */
+function exportStudy(kanji, lang) {
+  const S = STRINGS[lang] || STRINGS.en;
+  const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const shown = Object.keys(kanji)
+    .filter((k) => kanji[k].status !== "removed")
+    .sort((a, b) => STUDY_STATUSES.indexOf(kanji[a].status) - STUDY_STATUSES.indexOf(kanji[b].status) || kanji[a].added - kanji[b].added);
+  const lines = [`# ${S.exportTitle}`, "", S.exportIntro, ""];
+  lines.push(`| ${S.exportHead.join(" | ")} |`, "| --- | --- | --- |");
+  for (const k of shown) lines.push(`| ${k} | ${S.status[kanji[k].status]} | ${day(kanji[k].added)} |`);
+  lines.push("", "```" + EXPORT_FENCE, JSON.stringify({ v: STUDY_VERSION, kanji }), "```", "");
+  return lines.join("\n");
+}
+
+/** An exported note → { ok, kanji }; ok: false when there is no block or it is damaged. */
+function parseExport(text) {
+  const m = EXPORT_BLOCK.exec(String(text || ""));
+  if (!m) return { ok: false, missing: true };
+  let raw;
+  try {
+    raw = JSON.parse(m[1]);
+  } catch (e) {
+    return { ok: false };
+  }
+  const parsed = parseStudy(raw);
+  return parsed.ok && raw ? parsed : { ok: false };
+}
+
+/**
+ * Owns data.json. Every read and write runs in one queue, so nothing is saved
+ * before the first load, and every save re-reads the file and merges the kanji
+ * list first (another device may have synced newer stars in).
+ *  - The file cannot be read → nothing is written until it can (reload()).
+ *  - The kanji list is not understood → it is written back exactly as found.
+ */
+class SettingsStore {
+  constructor(opts) {
+    this.settings = opts.settings;
+    this.loadFn = opts.load;
+    this.saveFn = opts.save;
+    this.notify = opts.notify || (() => {});
+    this.now = opts.now || (() => Date.now());
+    this.kanji = {};
+    this.blocked = false; // data.json could not be read
+    this.locked = false; // kanji list present but not understood
+    this.rawStudy = undefined;
+    this.extra = {}; // keys this version does not know (a newer version wrote them)
+    this.queue = Promise.resolve();
+    this.listeners = new Set();
+  }
+
+  enqueue(fn) {
+    const p = this.queue.then(fn);
+    this.queue = p.then(
+      () => {},
+      () => {}
+    );
+    return p;
+  }
+
+  init() {
+    return this.enqueue(() =>
+      this.loadFn().then(
+        (saved) => {
+          this.apply(saved, false);
+        },
+        (e) => {
+          console.error("[kanji-zoom] could not read data.json", e);
+          this.blocked = true;
+          this.notify("loadFailed");
+        }
+      )
+    );
+  }
+
+  /** Take in file contents. Returns true when the merged kanji list differs from the file. */
+  apply(saved, keepSettings) {
+    const data = isPlainObject(saved) ? saved : {};
+    // While blocked, memory holds only defaults: the file's settings must win.
+    if (this.blocked) keepSettings = false;
+    this.extra = {};
+    for (const k of Object.keys(data)) {
+      if (k === "study") continue;
+      if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) this.extra[k] = data[k];
+      else if (!keepSettings) this.settings[k] = data[k];
+    }
+    this.blocked = false;
+    const parsed = parseStudy(data.study);
+    if (!parsed.ok) {
+      if (!this.locked) this.notify("studyLocked");
+      this.locked = true;
+      this.rawStudy = data.study;
+      return false;
+    }
+    this.locked = false;
+    this.rawStudy = undefined;
+    const merged = mergeStudy(this.kanji, parsed.kanji);
+    const memChanged = !sameStudy(merged, this.kanji);
+    this.kanji = merged;
+    if (memChanged) this.emit();
+    return !sameStudy(merged, parsed.kanji);
+  }
+
+  save() {
+    return this.enqueue(() => this.writeNow());
+  }
+
+  /** Re-read, merge, write. Only call from inside the queue. */
+  writeNow() {
+    if (this.blocked) return Promise.resolve(false);
+    const failed = (e) => {
+      console.error("[kanji-zoom] could not save data.json", e);
+      this.notify("saveFailed");
+      return false;
+    };
+    return this.loadFn().then((fileData) => {
+      this.apply(fileData, true); // settings in memory are the newest
+      const out = Object.assign({}, this.extra);
+      for (const k of Object.keys(DEFAULT_SETTINGS)) out[k] = this.settings[k];
+      if (this.locked) out.study = this.rawStudy;
+      else if (Object.keys(this.kanji).length) out.study = { v: STUDY_VERSION, kanji: this.kanji };
+      return this.saveFn(out).then(() => true, failed);
+    }, failed);
+  }
+
+  /** data.json changed outside the plugin (sync). */
+  reload(keepSettings) {
+    return this.enqueue(() =>
+      this.loadFn().then(
+        (saved) => (this.apply(saved, !!keepSettings) ? this.writeNow() : true),
+        (e) => {
+          console.error("[kanji-zoom] could not read synced data.json", e);
+          return false;
+        }
+      )
+    );
+  }
+
+  statusOf(k) {
+    const e = this.kanji[k];
+    return e && e.status !== "removed" ? e.status : null;
+  }
+
+  /** status: new | learning | known | removed. Applied in memory at once, then saved. */
+  setStatus(k, status) {
+    return this.enqueue(() => {
+      if (this.blocked) {
+        this.notify("loadFailed");
+        return false;
+      }
+      if (this.locked) {
+        this.notify("studyLocked");
+        return false;
+      }
+      const prev = this.kanji[k];
+      if (!prev && status === "removed") return false;
+      const time = Math.max(this.now(), prev ? prev.updated + 1 : 0);
+      const added = prev && prev.status !== "removed" ? prev.added : time;
+      this.kanji[k] = { status, added, updated: time };
+      this.emit();
+      return this.writeNow();
+    });
+  }
+
+  /** Merge an imported list (newer record per kanji wins). Resolves to counts, or null if refused. */
+  importStudy(kanji) {
+    return this.enqueue(() => {
+      if (this.blocked || this.locked) {
+        this.notify(this.blocked ? "loadFailed" : "studyLocked");
+        return null;
+      }
+      const before = this.kanji;
+      const merged = mergeStudy(kanji, before);
+      let added = 0;
+      let updated = 0;
+      for (const k of Object.keys(merged)) {
+        if (!before[k]) added++;
+        else if (merged[k].updated !== before[k].updated) updated++;
+      }
+      if (!added && !updated) return { added, updated };
+      this.kanji = merged;
+      this.emit();
+      return this.writeNow().then(() => ({ added, updated }));
+    });
+  }
+
+  onChange(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  emit() {
+    for (const fn of Array.from(this.listeners)) {
+      try {
+        fn();
+      } catch (e) {
+        console.error("[kanji-zoom] listener failed", e);
+      }
+    }
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Note dictionary                                                      */
@@ -209,19 +573,25 @@ function splitRow(line) {
 /**
  * Markdown → { entries: [{word, reading, pos, meaning, source}] }
  * Sources: vocabulary tables, grammar headings, inline 漢字(かな) readings.
+ * Words are keyed by spelling + reading, so 辛(から)い and 辛(つら)い stay apart.
+ * opts.requireReading (vault-wide use): keep only words with a kana reading,
+ * which drops Chinese vocabulary tables and ordinary headings.
  */
-function buildNoteDictionary(markdown) {
+function buildNoteDictionary(markdown, opts) {
+  const requireReading = !!(opts && opts.requireReading);
   const md = stripFrontmatter(markdown);
   const lines = md.split(/\r?\n/);
-  const byWord = new Map();
+  const byKey = new Map();
 
   const upsert = (word, data) => {
     if (!word || !IS_KANJI.test(word)) return;
-    const prev = byWord.get(word) || { word };
+    const reading = data.reading || "";
+    const key = word + "\u0000" + reading;
+    const prev = byKey.get(key) || { word, reading };
     for (const k of Object.keys(data)) {
       if (data[k] && !prev[k]) prev[k] = data[k];
     }
-    byWord.set(word, prev);
+    byKey.set(key, prev);
   };
 
   // 1) Tables: detect reading / part-of-speech / meaning columns by header name
@@ -240,12 +610,19 @@ function buildNoteDictionary(markdown) {
     let j = i + 2;
     for (; j < lines.length && /^\s*\|/.test(lines[j]); j++) {
       const cells = splitRow(lines[j]);
-      const raw = cells[wordCol] || "";
+      let raw = cells[wordCol] || "";
+      // 煮る(にる): a whole-word reading written after the okurigana
+      let tailReading = "";
+      const tail = TAIL_READING.exec(raw);
+      if (tail && !readingRe().test(raw)) {
+        tailReading = tail[1];
+        raw = raw.slice(0, tail.index);
+      }
       const word = stripReadings(raw).replace(/\s+/g, "");
       let reading = readCol >= 0 ? cells[readCol] : "";
       if (!reading) {
         const m = readingRe().exec(raw);
-        if (m) reading = m[2];
+        reading = m ? m[2] : tailReading;
       }
       upsert(word, {
         reading,
@@ -282,7 +659,362 @@ function buildNoteDictionary(markdown) {
     upsert(m[1], { reading: m[2], source: "inline" });
   }
 
-  return { entries: Array.from(byWord.values()) };
+  // A row without a reading joins the word's reading when there is exactly one
+  const all = Array.from(byKey.values());
+  const entries = [];
+  for (const e of all) {
+    if (e.reading) {
+      entries.push(e);
+      continue;
+    }
+    const same = all.filter((x) => x.word === e.word && x.reading);
+    if (same.length === 1) {
+      for (const k of Object.keys(e)) if (e[k] && !same[0][k]) same[0][k] = e[k];
+    } else if (!requireReading) {
+      entries.push(e);
+    }
+  }
+  return { entries: requireReading ? entries.filter((e) => KANA_ONLY.test(e.reading)) : entries };
+}
+
+/* ------------------------------------------------------------------ */
+/* Vault index: words, example sentences, part of speech               */
+/* ------------------------------------------------------------------ */
+
+// Real hiragana/katakana letters (not ー or ・, which Chinese text can contain too)
+const HAS_KANA = /[\u3041-\u3096\u30A1-\u30FA]/;
+const SENTENCE_END = /[。！？]/;
+const HANGUL = /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]/;
+const JA_CHARS_G = new RegExp(`[${KANJI_CLASS}${KANA_CLASS}]`, "g");
+const LATIN_G = /[A-Za-z]/g;
+const TRANSLATION = /^\s*[(（]([^()（）]+)[)）]\s*$/;
+
+/** Japanese, not a note in another language that quotes a Japanese word. */
+function looksJapanese(base) {
+  if (!HAS_KANA.test(base) || HANGUL.test(base)) return false;
+  const ja = (base.match(JA_CHARS_G) || []).length;
+  return (base.match(LATIN_G) || []).length <= ja;
+}
+const MAX_EXAMPLE = 120;
+
+/** Lines outside frontmatter and code blocks. */
+function codeFreeLines(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  const out = [];
+  let i = 0;
+  if (/^---\s*$/.test(lines[0] || "")) {
+    for (let j = 1; j < lines.length; j++) {
+      if (/^---\s*$/.test(lines[j])) {
+        i = j + 1;
+        break;
+      }
+    }
+  }
+  let fence = null;
+  for (; i < lines.length; i++) {
+    const f = /^\s*(```|~~~)/.exec(lines[i]);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1] === fence) fence = null;
+      continue;
+    }
+    if (!fence) out.push(lines[i]);
+  }
+  return out;
+}
+
+/**
+ * Text blocks that can hold example sentences: body lines, list items and
+ * blockquotes, plus table cells (flagged). Headings and callout titles are skipped.
+ */
+function sentenceBlocks(markdown) {
+  const out = [];
+  for (const line of codeFreeLines(markdown)) {
+    let s = line.replace(/^(\s*>)+\s?/, "");
+    if (/^\s*\[!/.test(s) || /^\s{0,3}#{1,6}\s/.test(s)) continue;
+    if (/^\s*\|/.test(s)) {
+      if (/^\s*\|?\s*:?-{2,}/.test(s)) continue;
+      for (const c of splitRow(s)) out.push({ text: c, cell: true });
+      continue;
+    }
+    s = s.replace(/^\s*([-*+]|\d+[.)])\s+(\[.\]\s+)?/, "");
+    out.push({ text: s, cell: false });
+  }
+  return out;
+}
+
+function cleanMarkdown(s) {
+  return s
+    .replace(/!\[\[[^\]]*\]\]/g, "")
+    .replace(/\[\[([^\]|]+)\|?([^\]]*)\]\]/g, (_, a, b) => b || a)
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|==|~~|`/g, "")
+    .trim();
+}
+
+/** Shorten a long sentence to a window around the kanji (readings dropped). */
+function cutAround(s, k) {
+  if (s.length <= MAX_EXAMPLE) return s;
+  const base = stripReadings(s);
+  if (base.length <= MAX_EXAMPLE) return base;
+  const at = Math.max(0, base.indexOf(k));
+  let start = Math.max(0, at - MAX_EXAMPLE / 2);
+  const end = Math.min(base.length, start + MAX_EXAMPLE);
+  start = Math.max(0, end - MAX_EXAMPLE);
+  return (start > 0 ? "…" : "") + base.slice(start, end) + (end < base.length ? "…" : "");
+}
+
+/**
+ * Japanese sentences containing kanji k, in note order. A sentence needs kana
+ * outside its 漢字(かな) readings, which keeps Chinese text out. Table cells count
+ * only when they end like a sentence (。！？), so vocabulary cells do not.
+ */
+function extractSentences(markdown, k, max) {
+  const out = [];
+  for (const block of sentenceBlocks(markdown)) {
+    const pieces = cleanMarkdown(block.text).match(/[^。！？]+[。！？]?/g) || [];
+    for (let i = 0; i < pieces.length; i++) {
+      const s = pieces[i].trim();
+      if (!s || (block.cell && !SENTENCE_END.test(s))) continue;
+      const base = stripReadings(s);
+      if (base.indexOf(k) < 0 || !looksJapanese(base)) continue;
+      const item = { text: cutAround(s, k) };
+      // "(콩을 삶아요.)" right after the sentence is its translation
+      const next = pieces[i + 1] ? TRANSLATION.exec(pieces[i + 1].replace(/[。！？]$/, "")) : null;
+      if (next && !looksJapanese(next[1])) item.translation = next[1].trim();
+      out.push(item);
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
+const POS_WORDS = {
+  noun: ["명사", "名詞", "noun", "n", "nom", "sustantivo", "substantivo"],
+  verb: [
+    "동사", "動詞", "する", "verb", "v", "verbe", "verbo", "suru-verb", "suru verb", "サ変動詞",
+    "타동사", "자동사", "他動詞", "自動詞", "transitive verb", "intransitive verb",
+  ],
+  adj: [
+    "い형용사", "な형용사", "형용사", "形容詞", "形容動詞", "い形容詞", "な形容詞",
+    "adjective", "adj", "i-adjective", "na-adjective", "adjectif", "adjetivo",
+  ],
+};
+const POS_GROUPS = ["noun", "verb", "adj"];
+
+/**
+ * A note's free-text part of speech → groups (noun / verb / adj / other).
+ * Labels are split on separators and matched as whole words, so 助動詞 or
+ * "adverb" never count as verbs.
+ */
+function posGroups(text) {
+  const tokens = String(text || "")
+    .split(/[·・\/,、;|]+/)
+    .map((x) => x.replace(/[(（][^)）]*[)）]/g, "").replace(/\./g, "").trim().toLowerCase())
+    .filter(Boolean);
+  const out = POS_GROUPS.filter((g) => tokens.some((tok) => POS_WORDS[g].indexOf(tok) >= 0));
+  return out.length ? out : ["other"];
+}
+
+/** Kanji on lines that have kana, and the note's words (kana readings only). */
+function indexNote(markdown) {
+  const kanji = new Set();
+  for (const line of codeFreeLines(markdown)) {
+    const base = stripReadings(line);
+    if (!HAS_KANA.test(base)) continue;
+    const m = base.match(KANJI_CHAR_G);
+    if (m) for (const c of m) kanji.add(c);
+  }
+  return { kanji, words: buildNoteDictionary(markdown, { requireReading: true }).entries };
+}
+
+/**
+ * In-memory index of the notes in the search folder. refresh() reads only notes
+ * whose mtime changed and forgets deleted, renamed and out-of-folder ones.
+ */
+class VaultIndex {
+  constructor(app, getFolder, pause) {
+    this.app = app;
+    this.getFolder = getFolder;
+    this.pause = pause || (() => new Promise((res) => window.setTimeout(res, 0)));
+    this.notes = new Map();
+    this.running = null;
+    this.again = false; // refresh() was asked for while one was running
+    this.version = 0; // bumped whenever the indexed notes change
+    this.counts = null; // kanji → number of notes, rebuilt on demand
+  }
+
+  inScope(path) {
+    const f = String(this.getFolder() || "").trim().replace(/^\/+|\/+$/g, "");
+    return !f || path === f || path.startsWith(f + "/");
+  }
+
+  refresh(onProgress) {
+    if (this.running) {
+      this.again = true;
+      return this.running.then ? this.running : Promise.resolve();
+    }
+    const files = this.app.vault.getMarkdownFiles().filter((f) => this.inScope(f.path));
+    const live = new Set(files.map((f) => f.path));
+    let changed = false;
+    for (const p of Array.from(this.notes.keys())) {
+      if (!live.has(p)) {
+        this.notes.delete(p);
+        changed = true;
+      }
+    }
+    const todo = files.filter((f) => {
+      const n = this.notes.get(f.path);
+      return !n || n.mtime !== f.stat.mtime || n.size !== f.stat.size;
+    });
+    if (changed || todo.length) this.touch();
+    let done = 0;
+    const step = (i) => {
+      if (i >= todo.length) return Promise.resolve();
+      const f = todo[i];
+      return this.app.vault
+        .cachedRead(f)
+        .then(
+          (text) => this.notes.set(f.path, Object.assign({ file: f, mtime: f.stat.mtime, size: f.stat.size }, indexNote(text))),
+          (e) => console.error("[kanji-zoom] could not read", f.path, e)
+        )
+        .then(() => {
+          done++;
+          if (onProgress) onProgress(done, todo.length);
+          // Let the UI breathe every 20 notes
+          return done % 20 === 0 ? this.pause().then(() => step(i + 1)) : step(i + 1);
+        });
+    };
+    // Reads can finish synchronously, so the pass is tracked by a token
+    const token = {};
+    this.runToken = token;
+    this.running = token;
+    const end = () => {
+      if (this.runToken !== token) return false;
+      this.runToken = null;
+      this.running = null;
+      return true;
+    };
+    const p = step(0).then(
+      () => {
+        end();
+        this.touch();
+        if (!this.again) return undefined;
+        this.again = false;
+        return this.refresh(onProgress);
+      },
+      (e) => {
+        end();
+        throw e;
+      }
+    );
+    if (this.runToken === token) this.running = p;
+    return p;
+  }
+
+  touch() {
+    this.version++;
+    this.counts = null;
+  }
+
+  count(k) {
+    if (!this.counts) {
+      this.counts = new Map();
+      for (const note of this.notes.values()) {
+        for (const c of note.kanji) this.counts.set(c, (this.counts.get(c) || 0) + 1);
+      }
+    }
+    return this.counts.get(k) || 0;
+  }
+
+  /** Words containing k across notes, merged by spelling + reading; most-seen first. */
+  words(k) {
+    const byKey = new Map();
+    for (const note of this.notes.values()) {
+      for (const w of note.words) {
+        if (w.word.indexOf(k) < 0) continue;
+        const key = w.word + "\u0000" + w.reading;
+        const prev = byKey.get(key);
+        if (!prev) {
+          byKey.set(key, Object.assign({ notes: 1 }, w));
+          continue;
+        }
+        prev.notes++;
+        for (const f of Object.keys(w)) if (w[f] && !prev[f]) prev[f] = w[f];
+      }
+    }
+    // 煮(に)ます gives 煮/に: drop it when a fuller word (煮る/にる) is known
+    const all = Array.from(byKey.values());
+    const partial = (w) =>
+      w.source === "inline" &&
+      !w.meaning &&
+      all.some((o) => o !== w && o.word.startsWith(w.word) && o.reading.startsWith(w.reading));
+    return all.filter((w) => !partial(w)).sort(
+      (a, b) => b.notes - a.notes || a.word.length - b.word.length || (a.word < b.word ? -1 : 1)
+    );
+  }
+
+  /** Up to max example sentences, newest notes first, at most 2 per note. */
+  examples(k, max) {
+    const notes = Array.from(this.notes.values())
+      .filter((n) => n.kanji.has(k))
+      .sort((a, b) => b.mtime - a.mtime);
+    const out = [];
+    const step = (i) => {
+      if (i >= notes.length || out.length >= max) return Promise.resolve(out);
+      const file = notes[i].file;
+      return this.app.vault.cachedRead(file).then(
+        (text) => {
+          for (const s of extractSentences(text, k, Math.min(2, max - out.length))) {
+            out.push(Object.assign({ path: file.path, file }, s));
+          }
+          return step(i + 1);
+        },
+        () => step(i + 1)
+      );
+    };
+    return step(0);
+  }
+}
+
+/**
+ * An example sentence → pieces for display: plain text, or a 漢字(かな) word
+ * as ruby; the studied kanji is split out with hit: true.
+ */
+function exampleSegments(text, k) {
+  const split = (s) => {
+    const out = [];
+    for (const part of s.split(k).flatMap((x, i) => (i ? [k, x] : [x]))) {
+      if (part) out.push({ text: part, hit: part === k });
+    }
+    return out;
+  };
+  const out = [];
+  for (const seg of tokenizeReadings(text)) {
+    if (seg.type === "ruby") out.push({ ruby: split(seg.base), rt: seg.rt });
+    else out.push(...split(seg.value));
+  }
+  return out;
+}
+
+/**
+ * Kanji in the list → [{ key, items }] for the chosen grouping.
+ * ctx.count(k): number of notes the kanji appears in.
+ */
+function groupKanji(kanji, mode, ctx) {
+  const ks = Object.keys(kanji).filter((k) => kanji[k].status !== "removed");
+  const tie = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  if (mode === "recent") {
+    return ks.length ? [{ key: "recent", items: ks.sort((a, b) => kanji[b].added - kanji[a].added || tie(a, b)) }] : [];
+  }
+  if (mode === "frequent") {
+    const items = ks.sort((a, b) => ctx.count(b) - ctx.count(a) || kanji[b].added - kanji[a].added || tie(a, b));
+    return ks.length ? [{ key: "frequent", items }] : [];
+  }
+  return STUDY_STATUSES.map((s) => ({
+    key: s,
+    items: ks.filter((k) => kanji[k].status === s).sort((a, b) => kanji[b].updated - kanji[a].updated || tie(a, b)),
+  })).filter((g) => g.items.length);
 }
 
 /** Cut one heading section (until the next heading of same or higher level). */
@@ -452,6 +1184,12 @@ class JpViewerModal extends Modal {
     const furiToggle = furiLabel.createEl("input", { attr: { type: "checkbox" } });
     furiToggle.checked = s.showFurigana;
 
+    const listBtn = bar.createEl("button", { text: "★ " + T.openList });
+    listBtn.addEventListener("click", () => {
+      this.close();
+      plugin.openKanjiList();
+    });
+
     const closeBtn = bar.createEl("button", { text: T.close });
     closeBtn.addEventListener("click", () => this.close());
 
@@ -586,7 +1324,11 @@ class JpViewerModal extends Modal {
     if (this.activeSpan) this.activeSpan.removeClass("jpv-active");
     this.activeSpan = span;
     span.addClass("jpv-active");
+    this.placePopup(span);
+  }
 
+  placePopup(span) {
+    const el = this.popup;
     // Position via CSS variables (styles.css reads --jpv-x / --jpv-y)
     const place = (x, y) => {
       el.style.setProperty("--jpv-x", `${x}px`);
@@ -634,6 +1376,16 @@ class JpViewerModal extends Modal {
     }
     if (info && info.s) badges.createSpan({ cls: "jpv-badge", text: T.strokes(info.s) });
 
+    const store = this.plugin.store;
+    if (store && isStudyKanji(k)) {
+      this.studyK = k;
+      this.studyBox = el.createDiv({ cls: "jpv-pop-study" });
+      if (!this.offStudy) this.offStudy = store.onChange(() => this.refreshStudy());
+      this.renderStudy();
+    } else {
+      this.studyBox = null;
+    }
+
     if (info) {
       if (info.on && info.on.length) this.row(el, T.on, info.on.join("、"));
       if (info.kun && info.kun.length) this.row(el, T.kun, info.kun.join("、"));
@@ -671,6 +1423,40 @@ class JpViewerModal extends Modal {
     }
   }
 
+  /** ☆ / ★ button, and the status buttons once the kanji is in the list. */
+  renderStudy() {
+    const box = this.studyBox;
+    const k = this.studyK;
+    const store = this.plugin.store;
+    box.empty();
+    const st = store.statusOf(k);
+    const star = box.createEl("button", {
+      cls: "jpv-star" + (st ? " is-on" : ""),
+      text: st ? T.starOn : T.starOff,
+      attr: { type: "button", "aria-pressed": String(!!st), title: T.starTitle },
+    });
+    star.addEventListener("click", () => store.setStatus(k, st ? "removed" : "new"));
+    if (!st) return;
+    const group = box.createDiv({
+      cls: "jpv-status-group",
+      attr: { role: "group", "aria-label": T.statusGroup },
+    });
+    for (const s of STUDY_STATUSES) {
+      const b = group.createEl("button", {
+        cls: "jpv-status" + (s === st ? " is-on" : ""),
+        text: T.status[s],
+        attr: { type: "button", "aria-pressed": String(s === st) },
+      });
+      b.addEventListener("click", () => store.setStatus(k, s));
+    }
+  }
+
+  refreshStudy() {
+    if (!this.studyBox) return;
+    this.renderStudy();
+    if (this.activeSpan && this.popup) this.placePopup(this.activeSpan);
+  }
+
   row(el, label, value, cls) {
     const r = el.createDiv({ cls: "jpv-pop-row" });
     r.createSpan({ cls: "jpv-pop-label", text: label });
@@ -681,10 +1467,360 @@ class JpViewerModal extends Modal {
     clearTimeout(this.showTimer);
     clearTimeout(this.hideTimer);
     if (this.onWheel) this.modalEl.removeEventListener("wheel", this.onWheel);
+    if (this.offStudy) this.offStudy();
+    this.offStudy = null;
+    this.studyBox = null;
     if (this.popup) this.popup.remove();
     this.popup = null;
     this.component.unload();
     this.contentEl.empty();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Kanji list view                                                      */
+/* ------------------------------------------------------------------ */
+
+const LIST_VIEW = "kanji-zoom-list";
+const POS_FILTERS = ["all", "noun", "verb", "adj", "other"];
+
+class KanjiListView extends ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.selected = null;
+    this.posFilter = "all";
+    this.hideMeaning = false;
+    this.indexState = null; // null | { done, total }
+    this.exampleToken = 0;
+  }
+
+  getViewType() {
+    return LIST_VIEW;
+  }
+
+  getDisplayText() {
+    return T.listTitle;
+  }
+
+  getIcon() {
+    return "star";
+  }
+
+  onOpen() {
+    const plugin = this.plugin;
+    this.closed = false;
+    this.ready = false;
+    this.contentEl.empty();
+    this.contentEl.addClass("jpv-list");
+    this.offStore = plugin.store.onChange(() => this.render());
+    // A note in the search folder changed: re-index 2s later (only changed notes are read)
+    const onFile = (file, oldPath) => {
+      const index = plugin.getVaultIndex();
+      const md = (p) => typeof p === "string" && /\.md$/i.test(p) && index.inScope(p);
+      if (file && (md(file.path) || md(oldPath))) this.scheduleRefresh();
+    };
+    for (const ev of ["create", "modify", "delete", "rename"]) {
+      this.registerEvent(this.app.vault.on(ev, onFile));
+    }
+    this.render();
+    return Promise.all([plugin.settingsReady, plugin.loadKanjiData()]).then(() => {
+      if (this.closed) return;
+      this.ready = true;
+      this.render();
+      this.refreshIndex();
+    });
+  }
+
+  onClose() {
+    this.closed = true;
+    if (this.offStore) this.offStore();
+    this.offStore = null;
+    clearTimeout(this.refreshTimer);
+    this.contentEl.empty();
+    return Promise.resolve();
+  }
+
+  scheduleRefresh() {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => this.refreshIndex(), 2000);
+  }
+
+  refreshIndex() {
+    const index = this.plugin.getVaultIndex();
+    this.indexState = { done: 0, total: 0 };
+    this.renderStatus();
+    return index
+      .refresh((done, total) => {
+        this.indexState = { done, total };
+        this.renderStatus();
+      })
+      .catch((e) => console.error("[kanji-zoom] indexing failed", e))
+      .then(() => {
+        this.indexState = null;
+        if (!this.closed) this.render();
+      });
+  }
+
+  renderStatus() {
+    if (!this.statusEl) return;
+    const st = this.indexState;
+    this.statusEl.setText(st ? (st.total ? T.indexing(st.done, st.total) : T.loading) : "");
+  }
+
+  render() {
+    const root = this.contentEl;
+    const plugin = this.plugin;
+    const s = plugin.settings;
+    const store = plugin.store;
+    const index = plugin.getVaultIndex();
+    if (this.closed) return;
+    // Re-rendering must not jump the lists back to the top
+    const scroll = {};
+    for (const c of ["jpv-list-cards", "jpv-list-detail"]) {
+      const el = root.querySelector ? root.querySelector("." + c) : null;
+      if (el) scroll[c] = el.scrollTop;
+    }
+    root.empty();
+
+    // --- toolbar ---
+    const bar = root.createDiv({ cls: "jpv-list-bar" });
+    const groupLabel = bar.createEl("label", { text: T.groupBy });
+    const select = groupLabel.createEl("select", { cls: "dropdown" });
+    for (const m of Object.keys(T.modes)) select.createEl("option", { text: T.modes[m], attr: { value: m } });
+    const mode = T.modes[s.listGroup] ? s.listGroup : "status";
+    select.value = mode;
+    select.addEventListener("change", () => {
+      s.listGroup = select.value;
+      plugin.saveSettingsDebounced();
+      this.render();
+    });
+    const hideLabel = bar.createEl("label", { text: T.hideMeaning });
+    const hide = hideLabel.createEl("input", { attr: { type: "checkbox" } });
+    hide.checked = this.hideMeaning;
+    hide.addEventListener("change", () => {
+      this.hideMeaning = hide.checked;
+      this.render();
+    });
+    const refresh = bar.createEl("button", { text: T.refresh, attr: { type: "button" } });
+    refresh.addEventListener("click", () => this.refreshIndex());
+    this.statusEl = bar.createSpan({ cls: "jpv-list-status" });
+    this.renderStatus();
+
+    // Not loaded yet, or the list could not be read: never claim it is empty
+    const notice = (text) => root.createDiv({ cls: "jpv-list-empty", text });
+    if (!this.ready) return void notice(T.loading);
+    if (store.blocked) return void notice(T.notices.loadFailed);
+    if (store.locked) return void notice(T.notices.studyLocked);
+
+    const groups = groupKanji(store.kanji, mode, { count: (k) => index.count(k) });
+    if (!groups.length) return void notice(T.listEmpty);
+    const folder = String(s.searchFolder || "").trim();
+    if (folder && !this.indexState && index.notes.size === 0) notice(T.noFolder(folder));
+    root.createDiv({ cls: "jpv-list-legend", text: T.legend });
+    if (this.selected && !store.statusOf(this.selected)) this.selected = null;
+
+    const body = root.createDiv({ cls: "jpv-list-body" + (this.selected ? " has-detail" : "") });
+
+    // --- cards ---
+    const cards = body.createDiv({ cls: "jpv-list-cards" });
+    for (const g of groups) {
+      if (mode === "status") {
+        cards.createDiv({ cls: "jpv-list-group", text: `${T.status[g.key]} · ${g.items.length}` });
+      }
+      const grid = cards.createDiv({ cls: "jpv-list-grid" });
+      for (const k of g.items) {
+        const st = store.statusOf(k);
+        const n = index.count(k);
+        const card = grid.createEl("button", {
+          cls: `jpv-card is-${st}` + (k === this.selected ? " is-selected" : ""),
+          attr: {
+            type: "button",
+            "aria-pressed": String(k === this.selected),
+            "aria-label": T.cardLabel(k, T.status[st], n),
+            title: `${T.status[st]} · ${T.seenIn(n)}`,
+          },
+        });
+        card.createDiv({ cls: "jpv-card-char", text: k });
+        card.createDiv({ cls: "jpv-card-meta", text: n ? String(n) : "·" });
+        card.addEventListener("click", () => {
+          this.selected = k;
+          this.posFilter = "all";
+          this.render();
+        });
+      }
+    }
+
+    // --- detail ---
+    const detail = body.createDiv({ cls: "jpv-list-detail" });
+    if (this.selected) this.renderDetail(detail, this.selected);
+    else detail.createDiv({ cls: "jpv-list-hint", text: T.pickOne });
+
+    if (cards.scrollTop !== undefined) {
+      if (scroll["jpv-list-cards"]) cards.scrollTop = scroll["jpv-list-cards"];
+      if (scroll["jpv-list-detail"] && this.selected === this.scrolledFor) {
+        detail.scrollTop = scroll["jpv-list-detail"];
+      }
+    }
+    this.scrolledFor = this.selected;
+  }
+
+  /** Hidden text the user can reveal with a click, Enter or Space. */
+  hideable(el) {
+    if (!this.hideMeaning) return;
+    el.addClass("jpv-hidden-text");
+    el.setAttr("tabindex", "0");
+    el.setAttr("role", "button");
+    el.setAttr("aria-label", T.showMeaning);
+    const reveal = () => {
+      el.removeClass("jpv-hidden-text");
+      el.removeAttribute("role");
+      el.removeAttribute("aria-label");
+      el.removeAttribute("tabindex");
+    };
+    el.addEventListener("click", reveal);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        reveal();
+      }
+    });
+  }
+
+  renderDetail(el, k) {
+    const plugin = this.plugin;
+    const s = plugin.settings;
+    const store = plugin.store;
+    const index = plugin.getVaultIndex();
+    const info = plugin.kanjiData ? plugin.kanjiData[k] : null;
+
+    const back = el.createEl("button", { cls: "jpv-list-back", text: "← " + T.back, attr: { type: "button" } });
+    back.addEventListener("click", () => {
+      this.selected = null;
+      this.render();
+    });
+
+    const head = el.createDiv({ cls: "jpv-pop-head" });
+    head.createDiv({ cls: "jpv-pop-char", text: k });
+    const meta = head.createDiv({ cls: "jpv-pop-meta" });
+    if (info && showKoreanOf(s) && info.ko && info.ko.length) {
+      meta.createDiv({ cls: "jpv-pop-ko", text: `${info.ko.join(", ")}  (${T.koReading})` });
+    }
+    const mean = info ? meaningsOf(info, meaningLangOf(s)) : null;
+    if (mean && mean.list.length) {
+      this.hideable(meta.createDiv({ cls: "jpv-pop-headline", text: mean.list.slice(0, HEADLINE_MEANINGS).join(", ") }));
+    }
+    const n = index.count(k);
+    meta.createDiv({ cls: "jpv-list-seen", text: T.seenIn(n) });
+
+    // status buttons + remove
+    const st = store.statusOf(k);
+    const group = el.createDiv({ cls: "jpv-status-group", attr: { role: "group", "aria-label": T.statusGroup } });
+    for (const x of STUDY_STATUSES) {
+      const b = group.createEl("button", {
+        cls: "jpv-status" + (x === st ? " is-on" : ""),
+        text: T.status[x],
+        attr: { type: "button", "aria-pressed": String(x === st) },
+      });
+      b.addEventListener("click", () => store.setStatus(k, x));
+    }
+    const rm = group.createEl("button", { cls: "jpv-list-remove", text: T.remove, attr: { type: "button" } });
+    rm.addEventListener("click", () => store.setStatus(k, "removed"));
+
+    if (info) {
+      if (info.on && info.on.length) this.row(el, T.on, info.on.join("、"));
+      if (info.kun && info.kun.length) this.row(el, T.kun, info.kun.join("、"));
+    }
+
+    // words, filtered by part of speech
+    const words = this.cached("words", k, () =>
+      index.words(k).map((w) => Object.assign({ groups: posGroups(w.pos) }, w))
+    );
+    const sec = el.createDiv({ cls: "jpv-pop-section" });
+    sec.createDiv({ cls: "jpv-pop-section-title", text: T.words });
+    if (!words.length) {
+      sec.createDiv({ cls: "jpv-empty", text: T.noWords });
+    } else {
+      const present = POS_FILTERS.filter((f) => f === "all" || words.some((w) => w.groups.indexOf(f) >= 0));
+      if (present.length > 2) {
+        const chips = sec.createDiv({ cls: "jpv-pos-filter" });
+        for (const f of present) {
+          const c = chips.createEl("button", {
+            cls: "jpv-pos-chip" + (f === this.posFilter ? " is-on" : ""),
+            text: T.pos[f],
+            attr: { type: "button", "aria-pressed": String(f === this.posFilter) },
+          });
+          c.addEventListener("click", () => {
+            this.posFilter = f;
+            this.render();
+          });
+        }
+      }
+      const shown = words.filter((w) => this.posFilter === "all" || w.groups.indexOf(this.posFilter) >= 0);
+      for (const w of shown.slice(0, 30)) {
+        const row = sec.createDiv({ cls: "jpv-word" });
+        row.createSpan({ cls: "jpv-word-jp", text: w.word });
+        if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading });
+        if (w.pos) row.createSpan({ cls: "jpv-word-pos", text: w.pos });
+        if (w.meaning) this.hideable(row.createSpan({ cls: "jpv-word-mean", text: w.meaning }));
+      }
+    }
+
+    // example sentences (read from the notes on demand)
+    const ex = el.createDiv({ cls: "jpv-pop-section" });
+    ex.createDiv({ cls: "jpv-pop-section-title", text: T.examples });
+    const list = ex.createDiv({ cls: "jpv-examples", text: T.loading });
+    const token = ++this.exampleToken;
+    this.cached("examples", k, () => index.examples(k, 5)).then((items) => {
+      if (this.closed || token !== this.exampleToken || !list.isConnected) return;
+      list.empty();
+      if (!items.length) {
+        list.createDiv({ cls: "jpv-empty", text: T.noExamples });
+        return;
+      }
+      for (const item of items) {
+        const row = list.createDiv({ cls: "jpv-example" });
+        const line = row.createDiv({ cls: "jpv-example-text" });
+        const put = (parent, p) =>
+          parent.createSpan({ cls: p.hit ? "jpv-example-hit" : "", text: p.text });
+        for (const seg of exampleSegments(item.text, k)) {
+          if (!seg.ruby) {
+            put(line, seg);
+            continue;
+          }
+          const ruby = line.createEl("ruby");
+          for (const p of seg.ruby) put(ruby, p);
+          ruby.createEl("rt", { text: seg.rt });
+        }
+        if (item.translation) this.hideable(row.createDiv({ cls: "jpv-example-tr", text: item.translation }));
+        const link = row.createEl("a", {
+          cls: "jpv-example-link",
+          text: item.file.basename,
+          attr: { href: "#", title: T.openNote },
+        });
+        link.addEventListener("click", (evt) => {
+          evt.preventDefault();
+          Promise.resolve()
+            .then(() => this.app.workspace.getLeaf(true).openFile(item.file))
+            .catch((e) => console.error("[kanji-zoom] could not open note", e));
+        });
+      }
+    });
+  }
+
+  row(el, label, value) {
+    const r = el.createDiv({ cls: "jpv-pop-row" });
+    r.createSpan({ cls: "jpv-pop-label", text: label });
+    r.createSpan({ text: value });
+  }
+
+  /** Words and examples per kanji, reused until the index changes. */
+  cached(kind, k, make) {
+    const version = this.plugin.getVaultIndex().version;
+    if (!this.cache || this.cache.version !== version) this.cache = { version, map: new Map() };
+    const key = kind + ":" + k;
+    if (!this.cache.map.has(key)) this.cache.map.set(key, make());
+    return this.cache.map.get(key);
   }
 }
 
@@ -716,10 +1852,16 @@ class JpViewerPlugin extends Plugin {
     // Register everything synchronously with defaults, then merge saved settings
     // into the same object (modals/settings tab keep a reference to it).
     this.settings = Object.assign({}, DEFAULT_SETTINGS);
-    this.settingsReady = Promise.resolve()
-      .then(() => this.loadData())
-      .then((saved) => Object.assign(this.settings, saved || {}))
-      .catch((e) => console.error("[kanji-zoom] loadData failed", e));
+    this.store = new SettingsStore({
+      settings: this.settings,
+      load: () => this.readData(),
+      save: (data) => this.saveData(data),
+      notify: (kind) => new Notice(T.notices[kind], 10000),
+    });
+    this.settingsReady = this.store.init();
+
+    this.vaultIndex = null;
+    this.registerView(LIST_VIEW, (leaf) => new KanjiListView(leaf, this));
 
     this.addRibbonIcon("zoom-in", T.open, () => this.openActive());
 
@@ -733,6 +1875,14 @@ class JpViewerPlugin extends Plugin {
         return true;
       },
     });
+
+    this.addCommand({
+      id: "open-kanji-list",
+      name: T.cmdList,
+      callback: () => this.openKanjiList(),
+    });
+    this.addCommand({ id: "export-kanji-list", name: T.cmdExport, callback: () => this.exportKanjiList() });
+    this.addCommand({ id: "import-kanji-list", name: T.cmdImport, callback: () => this.importKanjiList() });
 
     // Button in each note's header action bar
     this.app.workspace.onLayoutReady(() => this.addActions());
@@ -764,7 +1914,38 @@ class JpViewerPlugin extends Plugin {
     this.addSettingTab(new JpViewerSettingTab(this.app, this));
   }
 
+  /**
+   * loadData() can return null for a data.json it could not parse. Treat that as
+   * unreadable (never as "no data"), so a save cannot replace the user's file.
+   */
+  readData() {
+    return this.loadData().then((data) => {
+      if (data !== null && data !== undefined) return data;
+      const adapter = this.app.vault.adapter;
+      const path = `${this.manifest.dir}/data.json`;
+      return adapter.exists(path).then((exists) => {
+        if (!exists) return null;
+        return adapter.read(path).then((text) => {
+          const s = String(text || "").trim();
+          if (s === "" || s === "null") return null;
+          throw new Error("data.json exists but could not be parsed");
+        });
+      });
+    });
+  }
+
+  /** data.json was changed by sync. */
+  onExternalSettingsChange() {
+    // A pending debounced save holds newer settings; keep them.
+    this.store.reload(!!this.saveTimer);
+  }
+
   onunload() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      this.store.save();
+    }
     for (const el of this.actionEls) el.remove();
     this.actionEls = [];
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -802,6 +1983,71 @@ class JpViewerPlugin extends Plugin {
     this.openFile(file);
   }
 
+  /** Write the kanji list to a note at the vault root (rewritten on each export). */
+  exportKanjiList() {
+    const vault = this.app.vault;
+    const path = T.exportFile;
+    return this.settingsReady
+      .then(() => {
+        const store = this.store;
+        if (store.blocked || store.locked) {
+          new Notice(T.notices[store.blocked ? "loadFailed" : "studyLocked"], 10000);
+          return;
+        }
+        const text = exportStudy(store.kanji, UI_LANG);
+        const file = vault.getAbstractFileByPath(path);
+        const n = Object.keys(store.kanji).filter((k) => store.statusOf(k)).length;
+        return (file ? vault.modify(file, text) : vault.create(path, text)).then(() => {
+          new Notice(T.exported(path, n));
+        });
+      })
+      .catch((e) => {
+        console.error("[kanji-zoom] export failed", e);
+        new Notice(T.notices.saveFailed, 10000);
+      });
+  }
+
+  /** Read the active note if it holds an export, else the default export note. */
+  importKanjiList() {
+    const vault = this.app.vault;
+    const active = this.app.workspace.getActiveFile();
+    const candidates = [active, vault.getAbstractFileByPath(T.exportFile)].filter(
+      (f) => f && f.extension === "md"
+    );
+    const tryNext = (i) => {
+      if (i >= candidates.length) return Promise.resolve({ ok: false, missing: true });
+      return vault.read(candidates[i]).then((text) => {
+        const r = parseExport(text);
+        return r.missing ? tryNext(i + 1) : r;
+      });
+    };
+    return this.settingsReady
+      .then(() => tryNext(0))
+      .then((r) => {
+        if (!r.ok) return void new Notice(r.missing ? T.importNothing : T.importBad, 10000);
+        return this.store.importStudy(r.kanji).then((c) => {
+          if (c) new Notice(T.imported(c.added, c.updated));
+        });
+      })
+      .catch((e) => console.error("[kanji-zoom] import failed", e));
+  }
+
+  getVaultIndex() {
+    if (!this.vaultIndex) this.vaultIndex = new VaultIndex(this.app, () => this.settings.searchFolder);
+    return this.vaultIndex;
+  }
+
+  openKanjiList() {
+    const ws = this.app.workspace;
+    const existing = ws.getLeavesOfType(LIST_VIEW)[0];
+    if (existing) {
+      ws.revealLeaf(existing);
+      return Promise.resolve();
+    }
+    const leaf = ws.getLeaf("tab");
+    return leaf.setViewState({ type: LIST_VIEW, active: true }).then(() => ws.revealLeaf(leaf));
+  }
+
   async openFile(file) {
     const md = await this.app.vault.cachedRead(file);
     new JpViewerModal(this, file, md, md).open();
@@ -826,7 +2072,10 @@ class JpViewerPlugin extends Plugin {
 
   saveSettingsDebounced() {
     clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => this.saveData(this.settings), 400);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      this.store.save();
+    }, 400);
   }
 }
 
@@ -839,7 +2088,7 @@ class JpViewerSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     const s = this.plugin.settings;
-    const save = () => this.plugin.saveData(s);
+    const save = () => this.plugin.saveSettingsDebounced();
     containerEl.empty();
 
     new Setting(containerEl)
@@ -909,6 +2158,28 @@ class JpViewerSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName(T.sFolder)
+      .setDesc(T.sFolderDesc)
+      .addText((tx) =>
+        tx
+          .setPlaceholder("Japanese/")
+          .setValue(s.searchFolder || "")
+          .onChange((v) => {
+            s.searchFolder = v.trim();
+            save();
+            for (const leaf of this.app.workspace.getLeavesOfType(LIST_VIEW)) {
+              if (leaf.view && leaf.view.scheduleRefresh) leaf.view.scheduleRefresh();
+            }
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(T.sBackup)
+      .setDesc(T.sBackupDesc)
+      .addButton((b) => b.setButtonText(T.exportBtn).onClick(() => this.plugin.exportKanjiList()))
+      .addButton((b) => b.setButtonText(T.importBtn).onClick(() => this.plugin.importKanjiList()));
+
+    new Setting(containerEl)
       .setName(T.sSupport)
       .setDesc(T.sSupportDesc)
       .addButton((b) =>
@@ -922,6 +2193,18 @@ class JpViewerSettingTab extends PluginSettingTab {
 
 module.exports = JpViewerPlugin;
 module.exports.__test = {
+  exportStudy,
+  parseExport,
+  exampleSegments,
+  KanjiListView,
+  extractSentences,
+  posGroups,
+  VaultIndex,
+  groupKanji,
+  SettingsStore,
+  parseStudy,
+  mergeStudy,
+  isStudyKanji,
   buildNoteDictionary,
   wheelZoomStep,
   sliceSection,
