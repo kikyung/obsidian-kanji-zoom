@@ -178,7 +178,17 @@ function makeObsidian(opts) {
       return el;
     }
   }
+  class Scope {
+    constructor(parent) {
+      this.parent = parent;
+      this.keys = [];
+    }
+    register(mods, key, func) {
+      this.keys.push({ mods: mods, key: key, func: func });
+    }
+  }
   var mod = {
+    Scope: Scope,
     Plugin: Plugin,
     Modal: Base,
     ItemView: Base,
@@ -1138,6 +1148,108 @@ test("plugin registers the kanji list view and its command", function () {
   var b = boot({ language: "en" });
   eq(b.calls.views, ["kanji-zoom-list"]);
   eq(b.calls.commands.map(function (c) { return c.id; }), ["open-viewer", "open-kanji-list", "export-kanji-list", "import-kanji-list"]);
+});
+
+out("Usability");
+
+test("example sentences remember the line they came from", function () {
+  var md = "---\ntitle: x\n---\n# 見出し\n料理を作る。\n```\n料理\n```\n| a | b |\n|---|---|\n| x | 料理が好きです。 |";
+  eq(t.extractSentences(md, "料", 5).map(function (s) { return s.line; }), [4, 10]);
+});
+
+function viewerWithKeymap() {
+  var L = load({ language: "en" });
+  var stack = [];
+  var keymap = {
+    pushScope: function (sc) { stack.push(sc); },
+    popScope: function (sc) { stack = stack.filter(function (x) { return x !== sc; }); },
+  };
+  var plugin = { app: { keymap: keymap }, settings: Object.assign({}, L.t.DEFAULT_SETTINGS) };
+  var modal = new L.t.JpViewerModal(plugin, null, "", "");
+  modal.app = plugin.app;
+  modal.scope = { name: "modal" };
+  return { modal: modal, stack: function () { return stack; } };
+}
+
+test("Esc with the popup open closes only the popup", function () {
+  var v = viewerWithKeymap();
+  v.modal.holdEscape();
+  v.modal.holdEscape(); // hovering again must not stack scopes
+  eq(v.stack().length, 1, "popup scope pushed once");
+  var sc = v.stack()[0];
+  assert(sc.parent === v.modal.scope, "other keys must fall through to the viewer");
+  var esc = sc.keys.filter(function (k) { return k.key === "Escape"; })[0];
+  assert(esc, "Escape not registered");
+  eq(esc.func(), false, "Esc must be consumed");
+  eq(v.stack().length, 0, "scope popped once the popup is hidden");
+});
+
+test("closing the viewer releases the popup scope", function () {
+  var v = viewerWithKeymap();
+  v.modal.holdEscape();
+  v.modal.releaseEscape();
+  v.modal.releaseEscape();
+  eq(v.stack().length, 0);
+});
+
+test("reading position: ratio of the scrollable height", function () {
+  eq(t.scrollRatioOf({ scrollTop: 250, scrollHeight: 1500, clientHeight: 1000 }), 0.5);
+  eq(t.scrollRatioOf({ scrollTop: 0, scrollHeight: 800, clientHeight: 1000 }), 0);
+});
+
+test("reading positions: newest kept, top of note forgotten, size capped", function () {
+  var m = new Map();
+  t.rememberScroll(m, "a.md", 0.3);
+  t.rememberScroll(m, "a.md", 0);
+  assert(!m.has("a.md"), "position at the top should be forgotten");
+  for (var i = 0; i < 60; i++) t.rememberScroll(m, "n" + i, 0.5);
+  eq(m.size, 50);
+  assert(m.has("n59") && !m.has("n0"), "oldest entries should go first");
+  t.rememberScroll(m, "", 0.5);
+  assert(!m.has(""), "untitled viewer has no key");
+});
+
+test("viewer keys a section separately from the whole note", function () {
+  var L = load({ language: "en" });
+  var plugin = { app: {}, settings: Object.assign({}, L.t.DEFAULT_SETTINGS) };
+  var f = { path: "n.md", basename: "n" };
+  var whole = new L.t.JpViewerModal(plugin, f, "", "");
+  var sec = new L.t.JpViewerModal(plugin, f, "", "", "## 文法");
+  assert(whole.scrollKey === "n.md" && sec.scrollKey !== whole.scrollKey);
+});
+
+function listWithWorkspace(leaves) {
+  var log = [];
+  var ws = {
+    getLeavesOfType: function () { return leaves; },
+    setActiveLeaf: function (l) { log.push(["activate", l.id]); },
+    getLeaf: function (how) {
+      var l = { id: "new" + log.length, openFile: function (f, st) { log.push(["open", l.id, f.path, st.eState]); } };
+      leaves.push(l);
+      log.push(["getLeaf", how]);
+      return l;
+    },
+  };
+  var view = Object.create(t.KanjiListView.prototype);
+  view.app = { workspace: ws };
+  return { view: view, log: log };
+}
+
+test("example link: a tab already showing the note is reused and scrolled", function () {
+  var scrolled = null;
+  var leaf = { id: "a", view: { file: { path: "n.md" }, setEphemeralState: function (e) { scrolled = e; } } };
+  var L = listWithWorkspace([leaf]);
+  L.view.openExample({ file: { path: "n.md" }, line: 7 });
+  eq(L.log, [["activate", "a"]]);
+  eq(scrolled, { line: 7 });
+});
+
+test("example links reuse one tab instead of piling up new ones", function () {
+  var L = listWithWorkspace([]);
+  L.view.openExample({ file: { path: "a.md" }, line: 1 });
+  L.view.openExample({ file: { path: "b.md" }, line: 2 });
+  eq(L.log.filter(function (e) { return e[0] === "getLeaf"; }).length, 1, "one new tab only");
+  eq(L.log[L.log.length - 1].slice(2), ["b.md", { line: 2 }]);
 });
 
 out("RESULT pass=" + __results.pass + " fail=" + __results.fail);
