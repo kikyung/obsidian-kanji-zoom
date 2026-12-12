@@ -1,8 +1,15 @@
 # Kanji Zoom
 
-Read Japanese study notes in Obsidian with larger text, furigana, and offline kanji lookups.
+Read Japanese study notes in Obsidian with larger text, furigana, and offline kanji lookups. Save the kanji you want to learn, and review them with words and example sentences taken from your own notes.
 
-![Kanji Zoom demo showing how to open the viewer, resize text, read furigana, and look up kanji](docs/kanji-zoom-demo.gif)
+![Kanji Zoom demo: open the zoom view, hover a kanji, save it to your kanji list, and review words and example sentences from your notes](docs/kanji-zoom-demo.gif)
+
+## Features
+
+- **Zoom viewer**: open any note full screen with text from 18 to 72 px.
+- **Furigana**: readings written as `参加(さんか)` appear above the kanji.
+- **Kanji popup**: hover or tap a kanji to see its readings, meanings, and the words from your note that use it. Works offline.
+- **Kanji list**: save kanji with one click, track each one as *New*, *Learning*, or *Known*, and see the words and example sentences your notes already contain.
 
 ## Install
 
@@ -17,39 +24,65 @@ In Obsidian, go to **Settings → Community plugins → Browse**, search for **K
 
 </details>
 
-## Use Kanji Zoom
+## Read a note
 
-1. Click the magnifier in the top-right corner of a note to open the full-screen viewer. You can also use the ribbon magnifier or the **Kanji Zoom: Open current note** command. In Reading view, the magnifier next to an H1–H3 heading opens just that section.
-2. Drag the **font size** slider to resize text from 18 to 72 px. The viewer remembers your font size, line spacing, and furigana setting.
-3. Turn on **Furigana** to display readings such as `参加(さんか)` or `参加（さんか）` above the kanji.
-4. Hover over a kanji, or tap it on mobile, to see its readings, meanings, and matching vocabulary from your note.
+1. Click the magnifier in the top-right corner of a note to open the viewer. You can also use the ribbon magnifier or the **Kanji Zoom: Open current note** command. In Reading view, the magnifier next to an H1–H3 heading opens just that section.
+2. Drag the **Font size** slider to resize the text. The viewer remembers your font size, line spacing, and furigana setting.
+3. Turn on **Furigana** to show readings such as `参加(さんか)` or `参加（さんか）` above the kanji.
+4. Hover over a kanji, or tap it on mobile, to open its popup.
 
-On desktop, use `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the viewer or drag its toolbar to move the window.
+On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the viewer, or drag its toolbar to move the window.
+
+## Build your kanji list
+
+1. In the kanji popup, select **☆ Add** to save the kanji. Then pick **New**, **Learning**, or **Known** to track your progress.
+2. Select **★ Kanji list** in the viewer toolbar, or run **Kanji Zoom: Open kanji list**, to open the list in a tab.
+3. Cards are grouped by status. You can also group them by most recently added or most seen. The number on a card is how many notes the kanji appears in.
+4. Select a card to see:
+   - the words that use the kanji in your notes, with readings and meanings, filterable by part of speech;
+   - example sentences from your notes with furigana, the kanji highlighted, and a link back to the note.
+5. Turn on **Hide meanings** to quiz yourself. Select a hidden meaning to reveal it.
+
+By default the list reads every note in your vault. To limit it to your Japanese notes, set **Notes to search** to a folder in the settings.
+
+### Back up your list
+
+Your list is saved with the plugin's settings. To keep a copy with your notes, use **Settings → Kanji Zoom → Back up the kanji list → Export**, or the **Export kanji list to a note** command. This writes a `Kanji list.md` note at the root of your vault.
+
+**Import** merges a list back from that note, or from whichever exported note is open. For each kanji, the newer record wins. Nothing is deleted.
 
 ## Kanji lookups and languages
 
-The built-in KANJIDIC2 dictionary covers about 3,000 kanji and works offline. The popup shows on and kun readings, meanings, stroke count, school grade, and the legacy JLPT level when available.
+The built-in KANJIDIC2 dictionary covers about 3,000 kanji and works offline. The popup shows on and kun readings, meanings, stroke count, school grade, and the old JLPT level when available.
 
-Meanings are available in English, French, Spanish, and Portuguese. Kanji Zoom follows Obsidian’s language by default, and you can choose a dictionary language in settings. Missing translations fall back to English. The interface supports English and Korean, and Korean hanja readings are enabled by default when Obsidian is set to Korean.
+Meanings are available in English, French, Spanish, and Portuguese. Kanji Zoom follows Obsidian's language by default, and you can choose a dictionary language in the settings. Missing translations fall back to English. The interface is available in English and Korean. When Obsidian is set to Korean, Korean hanja readings are shown by default.
 
 ## Format your study notes
 
-Kanji Zoom finds matching words in vocabulary tables, grammar headings, and inline readings. Use these headers in vocabulary tables.
+Kanji Zoom works with any note, and it doesn't need a special format. Notes that follow these patterns give it more to show:
 
-| Column | Recognised headers |
-| --- | --- |
-| Word | `단어`, `語`, `word`, `kanji` (otherwise the first column) |
-| Reading | `읽기`, `読み`, `reading` |
-| Part of speech | `품사`, `品詞`, `pos` |
-| Meaning | `뜻`, `의미`, `意味`, `meaning`, `translation` |
+- **Vocabulary tables**: the popup and the kanji list read words from tables with these headers.
 
-Grammar headings like `## 문법: ～を問(と)わず — ~을 따지지 않고` are picked up as `word — meaning`.
+  | Column | Recognised headers |
+  | --- | --- |
+  | Word | `단어`, `語`, `word`, `kanji` (otherwise the first column) |
+  | Reading | `읽기`, `読み`, `reading` |
+  | Part of speech | `품사`, `品詞`, `pos` |
+  | Meaning | `뜻`, `의미`, `意味`, `meaning`, `translation` |
+
+- **Inline readings**: `参加(さんか)` adds the word and its reading.
+- **Grammar headings**: `## 문법: ～を問(と)わず — ~을 따지지 않고` is read as `word — meaning`.
+- **Example sentences**: Japanese sentences in paragraphs, lists, and table cells are collected as examples. A translation in parentheses right after a sentence is shown below it.
 
 See [`samples/`](samples/) for an example note.
 
+## Privacy
+
+Kanji Zoom runs entirely inside Obsidian. It makes no network requests and doesn't collect any data. It reads your notes only to show words and examples, and it writes to your vault only when you export your kanji list.
+
 ## Development
 
-Run `python3 tools/check.py` to build the plugin, check Obsidian compatibility, and run the test suite. Edit `src/main.js` for plugin changes. The build generates `main.js` from the source and dictionary data.
+Run `python3 tools/check.py` to build the plugin, check Obsidian compatibility, and run the tests. Edit `src/main.js` for plugin changes. The build generates `main.js` from the source and the dictionary data.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and [PUBLISHING.md](PUBLISHING.md) for the release process.
 
@@ -60,4 +93,4 @@ If Kanji Zoom helps with your studies, you can [buy me a coffee](https://buymeac
 ## License
 
 - Code: [MIT](LICENSE)
-- Kanji data: [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project) © Electronic Dictionary Research and Development Group, used under [CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html) — see [data/LICENSE-KANJIDIC2.md](data/LICENSE-KANJIDIC2.md). JLPT levels are the old 4-level ones from KANJIDIC2.
+- Kanji data: [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project) © Electronic Dictionary Research and Development Group, used under [CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html). See [data/LICENSE-KANJIDIC2.md](data/LICENSE-KANJIDIC2.md). JLPT levels are the old four-level ones from KANJIDIC2.

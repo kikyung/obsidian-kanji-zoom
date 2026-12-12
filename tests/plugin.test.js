@@ -34,6 +34,43 @@ function eq(actual, expected, msg) {
 
 /* ---------------- minimal fakes ---------------- */
 
+/**
+ * Synchronous Promise stand-in. JavaScriptCore via osascript never drains the
+ * microtask queue before the script ends, so main.js gets this instead.
+ */
+function SyncPromise(executor) {
+  var self = this;
+  self.state = "pending";
+  self.waiting = [];
+  function settle(state, v) {
+    if (self.state !== "pending") return;
+    self.state = state;
+    self.value = v;
+    self.waiting.forEach(function (f) { f(); });
+  }
+  function reject(e) { settle("rejected", e); }
+  function resolve(v) {
+    if (v && typeof v.then === "function") v.then(resolve, reject);
+    else settle("fulfilled", v);
+  }
+  try { executor(resolve, reject); } catch (e) { reject(e); }
+}
+SyncPromise.prototype.then = function (ok, bad) {
+  var self = this;
+  return new SyncPromise(function (resolve, reject) {
+    function go() {
+      var f = self.state === "fulfilled" ? ok : bad;
+      if (typeof f !== "function") return self.state === "fulfilled" ? resolve(self.value) : reject(self.value);
+      try { resolve(f(self.value)); } catch (e) { reject(e); }
+    }
+    if (self.state === "pending") self.waiting.push(go);
+    else go();
+  });
+};
+SyncPromise.prototype.catch = function (bad) { return this.then(undefined, bad); };
+SyncPromise.resolve = function (v) { return new SyncPromise(function (res) { res(v); }); };
+SyncPromise.reject = function (e) { return new SyncPromise(function (_, rej) { rej(e); }); };
+
 function FakeEl(name) {
   this.name = name;
   this.parentElement = null;
@@ -103,16 +140,17 @@ function makeView(MarkdownView, withModeRef) {
 }
 
 function makeObsidian(opts) {
-  var calls = { ribbon: [], commands: [], postProcessors: 0, settingTabs: 0, events: 0 };
+  var calls = { ribbon: [], commands: [], postProcessors: 0, settingTabs: 0, events: 0, saved: [] };
   function Base(app) {
     this.app = app;
   }
   class Plugin extends Base {
     loadData() {
-      return Promise.resolve(opts.saved || null);
+      return SyncPromise.resolve(opts.saved || null);
     }
-    saveData() {
-      return Promise.resolve();
+    saveData(d) {
+      calls.saved.push(JSON.parse(JSON.stringify(d)));
+      return SyncPromise.resolve();
     }
     addRibbonIcon(icon, title) {
       calls.ribbon.push(title);
@@ -129,6 +167,9 @@ function makeObsidian(opts) {
     addSettingTab() {
       calls.settingTabs++;
     }
+    registerView(type) {
+      calls.views = (calls.views || []).concat(type);
+    }
   }
   class MarkdownView {
     addAction(icon, title) {
@@ -140,6 +181,7 @@ function makeObsidian(opts) {
   var mod = {
     Plugin: Plugin,
     Modal: Base,
+    ItemView: Base,
     MarkdownView: MarkdownView,
     MarkdownRenderer: {},
     Component: Base,
@@ -168,11 +210,15 @@ function load(opts) {
         return null;
       },
     },
-    setTimeout: function () { return 0; },
+    setTimeout: function () { return 1; },
     clearTimeout: function () {},
     open: function () {},
   };
-  new Function("module", "exports", "require", "window", __SRC__)(module, module.exports, requireFn, win);
+  // Expected failures are logged with console.error; keep the test output clean.
+  var quiet = { log: function () {}, warn: function () {}, error: function () {} };
+  new Function("module", "exports", "require", "window", "Promise", "clearTimeout", "console", __SRC__)(
+    module, module.exports, requireFn, win, SyncPromise, function () {}, quiet
+  );
   return { Plugin: module.exports, t: module.exports.__test, ob: ob };
 }
 
@@ -338,7 +384,12 @@ function boot(opts, withModeRef) {
       iterateAllLeaves: function (f) { f({ view: view }); f({ view: {} }); },
       getActiveFile: function () { return null; },
     },
-    vault: {},
+    vault: {
+      adapter: {
+        exists: function () { return SyncPromise.resolve(opts.dataText !== undefined); },
+        read: function () { return SyncPromise.resolve(opts.dataText); },
+      },
+    },
   };
   var plugin = new L.Plugin(app, { id: "kanji-zoom", dir: ".obsidian/plugins/kanji-zoom" });
   plugin.manifest = { dir: ".obsidian/plugins/kanji-zoom" };
@@ -349,7 +400,7 @@ function boot(opts, withModeRef) {
 test("onload registers ribbon, command, post-processor and settings tab synchronously", function () {
   var b = boot({ language: "ko" });
   eq(b.calls.ribbon.length, 1);
-  eq(b.calls.commands.map(function (c) { return c.id; }), ["open-viewer"]);
+  eq(b.calls.commands[0].id, "open-viewer");
   assert(!b.calls.commands[0].hotkeys, "plugins must not ship default hotkeys");
   eq(b.calls.postProcessors, 1);
   eq(b.calls.settingTabs, 1);
@@ -390,6 +441,13 @@ function PopEl(cls, text) {
 PopEl.prototype._make = function (o) {
   var c = new PopEl(o && o.cls, o && o.text);
   this.kids.push(c);
+  return c;
+};
+PopEl.prototype.createEl = function (tag, o) {
+  var c = this._make(o);
+  c.tag = tag;
+  c.attr = (o && o.attr) || {};
+  c.addEventListener = function (type, f) { c["on" + type] = f; };
   return c;
 };
 PopEl.prototype.createDiv = PopEl.prototype._make;
@@ -472,6 +530,614 @@ test("reversing direction responds immediately", function () {
 test("line-mode wheel deltas are scaled to pixels", function () {
   eq(wheel([[-3, 1]]), 0 + Math.floor(48 / 50), "3 lines = 48px");
   eq(wheel([[-4, 1]]), 1, "4 lines = 64px");
+});
+
+out("Study store");
+
+/** A SettingsStore over a fake data.json. `disk.data` is the file, `disk.fail` breaks reading. */
+function study(data, opts) {
+  opts = opts || {};
+  var disk = { data: data, writes: 0, notices: [], fail: !!opts.fail, time: 1000 };
+  disk.store = new t.SettingsStore({
+    settings: Object.assign({}, t.DEFAULT_SETTINGS),
+    load: function () {
+      if (opts.gate) return opts.gate;
+      if (disk.fail) return SyncPromise.reject(new Error("bad json"));
+      return SyncPromise.resolve(disk.data === null ? null : JSON.parse(JSON.stringify(disk.data)));
+    },
+    save: function (d) {
+      if (disk.failWrite) return SyncPromise.reject(new Error("disk full"));
+      disk.writes++;
+      disk.data = JSON.parse(JSON.stringify(d));
+      return SyncPromise.resolve();
+    },
+    notify: function (kind) { disk.notices.push(kind); },
+    now: function () { return disk.time; },
+  });
+  disk.store.init();
+  return disk;
+}
+
+function entry(status, updated) { return { status: status, added: 1, updated: updated }; }
+
+test("first run (no file): starring a kanji is written at once", function () {
+  var d = study(null);
+  d.store.setStatus("料", "new");
+  eq(d.data.study, { v: 1, kanji: { "料": { status: "new", added: 1000, updated: 1000 } } });
+  eq(d.store.statusOf("料"), "new");
+});
+
+test("without any star, data.json gets no study key", function () {
+  var d = study(null);
+  d.store.save();
+  assert(!("study" in d.data));
+});
+
+test("saved settings and stars are loaded", function () {
+  var d = study({ fontSize: 40, study: { v: 1, kanji: { "料": entry("known", 5) } } });
+  eq(d.store.settings.fontSize, 40);
+  eq(d.store.statusOf("料"), "known");
+  assert(!("study" in d.store.settings), "study leaked into settings");
+});
+
+test("unstarring keeps a tombstone and the first-added time", function () {
+  var d = study({ study: { v: 1, kanji: { "料": entry("learning", 5) } } });
+  d.store.setStatus("料", "removed");
+  eq(d.store.statusOf("料"), null);
+  eq(d.data.study.kanji["料"], { status: "removed", added: 1, updated: 1000 });
+});
+
+test("a change always beats the previous one, even with the clock behind", function () {
+  var d = study({ study: { v: 1, kanji: { "料": entry("new", 9999) } } });
+  d.store.setStatus("料", "known");
+  eq(d.data.study.kanji["料"].updated, 10000);
+});
+
+test("unreadable data.json is never overwritten", function () {
+  var d = study({ fontSize: 40 }, { fail: true });
+  d.store.save();
+  d.store.setStatus("料", "new");
+  eq(d.writes, 0);
+  eq(d.store.statusOf("料"), null);
+  assert(d.notices.indexOf("loadFailed") >= 0, "user not told");
+});
+
+test("saving resumes once the file can be read again", function () {
+  var d = study({ fontSize: 40 }, { fail: true });
+  d.fail = false;
+  d.store.reload();
+  eq(d.store.settings.fontSize, 40);
+  d.store.setStatus("料", "new");
+  eq(d.data.study.kanji["料"].status, "new");
+  eq(d.data.fontSize, 40);
+});
+
+test("saves and stars made while loading wait for the load", function () {
+  var open;
+  var gate = new SyncPromise(function (res) { open = res; });
+  var opts = { gate: gate };
+  var file = { fontSize: 40, study: { v: 1, kanji: { "理": entry("known", 5) } } };
+  var d = study(file, opts);
+  d.store.save();
+  d.store.setStatus("料", "new");
+  eq(d.writes, 0, "wrote before loading");
+  opts.gate = null;
+  open(file);
+  eq(Object.keys(d.data.study.kanji).sort(), ["料", "理"].sort());
+  eq(d.data.fontSize, 40);
+});
+
+[["newer version", { v: 2, kanji: {}, extra: 1 }],
+ ["not an object", "oops"],
+ ["array", []],
+ ["bad status", { v: 1, kanji: { "料": { status: "hmm", added: 1, updated: 1 } } }],
+ ["bad entry", { v: 1, kanji: { "料": null } }]].forEach(function (c) {
+  test("unrecognized study data is preserved untouched: " + c[0], function () {
+    var d = study({ fontSize: 40, study: c[1] });
+    d.store.setStatus("料", "new");
+    d.store.settings.fontSize = 44;
+    d.store.save();
+    eq(d.data.study, c[1]);
+    eq(d.data.fontSize, 44, "normal settings should still save");
+    assert(d.notices.indexOf("studyLocked") >= 0, "user not told");
+  });
+});
+
+test("stars another device wrote are merged before saving", function () {
+  var d = study({ study: { v: 1, kanji: { "料": entry("new", 5) } } });
+  d.data.study.kanji["理"] = entry("known", 7);
+  d.data.study.kanji["料"] = entry("known", 8);
+  d.store.save();
+  eq(d.store.statusOf("理"), "known");
+  eq(d.store.statusOf("料"), "known");
+  eq(Object.keys(d.data.study.kanji).length, 2);
+});
+
+test("merge keeps the newer change, and the file on a tie", function () {
+  var m = t.mergeStudy({ a: entry("known", 9), b: entry("new", 5) }, { a: entry("new", 3), b: entry("learning", 5) });
+  eq([m.a.status, m.b.status], ["known", "learning"]);
+});
+
+test("if the file cannot be read right before saving, nothing is written", function () {
+  var d = study({ fontSize: 40 });
+  d.fail = true;
+  d.store.setStatus("料", "new");
+  eq(d.writes, 0);
+  eq(d.store.statusOf("料"), "new", "kept in memory");
+  assert(d.notices.indexOf("saveFailed") >= 0, "user not told");
+  d.fail = false;
+  d.store.save();
+  eq(d.data.study.kanji["料"].status, "new", "next save picks it up");
+});
+
+test("a failed write is reported and does not stop later saves", function () {
+  var d = study({ fontSize: 40 });
+  d.failWrite = true;
+  d.store.setStatus("料", "new");
+  assert(d.notices.indexOf("saveFailed") >= 0);
+  d.failWrite = false;
+  d.store.save();
+  eq(d.data.study.kanji["料"].status, "new");
+});
+
+test("external change: file settings apply, stars merge, file rewritten only if different", function () {
+  var d = study({ fontSize: 40, study: { v: 1, kanji: { "料": entry("known", 9) } } });
+  d.data = { fontSize: 50, study: { v: 1, kanji: { "料": entry("known", 9), "理": entry("new", 3) } } };
+  d.store.reload();
+  eq(d.store.settings.fontSize, 50);
+  eq(d.store.statusOf("理"), "new");
+  eq(d.writes, 0, "rewrote an identical file");
+  d.data = { fontSize: 50, study: { v: 1, kanji: { "料": entry("new", 2) } } };
+  d.store.reload();
+  eq(d.writes, 1);
+  eq(d.data.study.kanji["料"].status, "known");
+});
+
+test("external change does not undo a setting that is waiting to be saved", function () {
+  var d = study({ fontSize: 40 });
+  d.store.settings.fontSize = 60;
+  d.store.reload(true);
+  eq(d.store.settings.fontSize, 60);
+});
+
+test("listeners hear about star changes", function () {
+  var d = study(null), heard = 0;
+  var off = d.store.onChange(function () { heard++; });
+  d.store.setStatus("料", "new");
+  assert(heard > 0);
+  off();
+  var n = heard;
+  d.store.setStatus("料", "known");
+  eq(heard, n);
+});
+
+test("plugin: a pending debounced save is flushed on unload", function () {
+  var b = boot({ language: "en" });
+  b.plugin.settings.fontSize = 44;
+  b.plugin.saveSettingsDebounced();
+  eq(b.calls.saved.length, 0);
+  b.plugin.onunload();
+  eq(b.calls.saved.length, 1);
+  eq(b.calls.saved[0].fontSize, 44);
+});
+
+test("plugin: unload writes nothing when nothing is pending", function () {
+  var b = boot({ language: "en" });
+  b.plugin.onunload();
+  eq(b.calls.saved.length, 0);
+});
+
+test("plugin: null from loadData with a non-empty data.json counts as unreadable", function () {
+  var b = boot({ language: "en", dataText: "{broken" });
+  b.plugin.settings.fontSize = 44;
+  b.plugin.store.save();
+  eq(b.calls.saved.length, 0);
+});
+
+test("plugin reacts to synced settings", function () {
+  var b = boot({ language: "en" });
+  assert(typeof b.plugin.onExternalSettingsChange === "function");
+});
+
+test("after an unreadable start, the synced file's settings are taken, not defaults", function () {
+  var d = study({ fontSize: 50, study: { v: 1, kanji: { "料": entry("new", 5) } } }, { fail: true });
+  d.store.settings.lineHeight = 3; // changed while blocked, save pending
+  d.fail = false;
+  d.store.reload(true);
+  d.store.save();
+  eq(d.data.fontSize, 50);
+});
+
+test("keys written by a newer version are kept on save", function () {
+  var d = study({ fontSize: 40, futureOption: { a: 1 } });
+  d.store.setStatus("料", "new");
+  eq(d.data.futureOption, { a: 1 });
+  eq(d.data.fontSize, 40);
+});
+
+test("unknown keys never become settings", function () {
+  var d = study(JSON.parse('{"__proto__": {"polluted": 1}, "fontSize": 30}'));
+  eq(d.store.settings.fontSize, 30);
+  assert(d.store.settings.polluted === undefined, "prototype changed");
+});
+
+test("a kanji list with keys that are not single kanji is kept untouched", function () {
+  var bad = JSON.parse('{"v":1,"kanji":{"__proto__":{"status":"new","added":1,"updated":1}}}');
+  eq(t.parseStudy(bad).ok, false);
+  eq(t.parseStudy({ v: 1, kanji: { "ab": entry("new", 1) } }).ok, false);
+  eq(t.parseStudy({ v: 1, kanji: { "料": entry("new", 1) } }).ok, true);
+});
+
+out("Export and import");
+
+test("export writes a readable table and data that reads back the same", function () {
+  var k = { "料": entry("known", 5), "煮": entry("new", 7), "外": entry("removed", 9) };
+  var md = t.exportStudy(k, "ko");
+  assert(md.indexOf("| 料 |") >= 0 && md.indexOf("외움") >= 0, "table missing");
+  assert(md.indexOf("| 外 |") < 0, "removed kanji shown in the table");
+  var back = t.parseExport(md);
+  eq(back.ok, true);
+  eq(back.kanji, k);
+});
+
+test("text without an export block is not accepted", function () {
+  eq(t.parseExport("# 그냥 노트\n料理").ok, false);
+  eq(t.parseExport("```kanji-zoom\n{broken\n```").ok, false);
+  eq(t.parseExport('```kanji-zoom\n{"v":1,"kanji":{"ab":{"status":"new","added":1,"updated":1}}}\n```').ok, false);
+});
+
+test("import merges: the newer record of each kanji wins, nothing is wiped", function () {
+  var d = study({ study: { v: 1, kanji: { "料": entry("known", 50), "理": entry("new", 5) } } });
+  var r;
+  d.store.importStudy({ "料": entry("new", 10), "理": entry("learning", 20), "煮": entry("new", 3) }).then(function (x) { r = x; });
+  eq(d.store.statusOf("料"), "known");
+  eq(d.store.statusOf("理"), "learning");
+  eq(d.store.statusOf("煮"), "new");
+  eq(r, { added: 1, updated: 1 });
+  eq(d.data.study.kanji["煮"].status, "new");
+});
+
+test("import is refused while the list cannot be read", function () {
+  var d = study({ study: { v: 9 } });
+  var r;
+  d.store.importStudy({ "煮": entry("new", 3) }).then(function (x) { r = x; });
+  eq(r, null);
+  eq(d.store.statusOf("煮"), null);
+});
+
+out("Star button");
+
+function starPopup(k, d, language) {
+  var L = load({ language: language || "en" });
+  var plugin = { app: {}, kanjiData: L.t.EMBEDDED_KANJI, settings: d.store.settings, store: d.store };
+  var modal = new L.t.JpViewerModal(plugin, null, "", "");
+  var el = new PopEl("jpv-popup");
+  modal.fillPopup(el, k, { closest: function () { return null; } });
+  return el;
+}
+
+test("an unstarred kanji shows only the add button", function () {
+  var el = starPopup("料", study(null));
+  eq(el.byCls("jpv-star").map(function (e) { return [e.text, e.attr["aria-pressed"]]; }), [["☆ Add", "false"]]);
+  eq(el.byCls("jpv-status").length, 0);
+});
+
+test("clicking the star adds the kanji and reveals the status buttons", function () {
+  var d = study(null);
+  var el = starPopup("料", d);
+  el.byCls("jpv-star")[0].onclick();
+  eq(d.store.statusOf("料"), "new");
+  eq(el.byCls("jpv-star")[0].text, "★ Added");
+  eq(el.byCls("jpv-status").map(function (e) { return [e.text, e.attr["aria-pressed"]]; }),
+    [["New", "true"], ["Learning", "false"], ["Known", "false"]]);
+});
+
+test("status buttons change the status; the star removes the kanji", function () {
+  var d = study(null);
+  var el = starPopup("料", d);
+  el.byCls("jpv-star")[0].onclick();
+  el.byCls("jpv-status")[2].onclick();
+  eq(d.store.statusOf("料"), "known");
+  eq(el.byCls("jpv-status")[2].attr["aria-pressed"], "true");
+  el.byCls("jpv-star")[0].onclick();
+  eq(d.store.statusOf("料"), null);
+  eq(el.byCls("jpv-status").length, 0);
+});
+
+test("Korean labels", function () {
+  var el = starPopup("料", study({ study: { v: 1, kanji: { "料": entry("learning", 5) } } }), "ko");
+  eq(el.byCls("jpv-star")[0].text, "★ 담음");
+  eq(el.byCls("jpv-status").map(function (e) { return e.text; }), ["새로 담음", "익히는 중", "외움"]);
+});
+
+test("iteration marks cannot be starred; kanji outside the dictionary can", function () {
+  ["々", "〆", "ヶ"].forEach(function (k) { eq(starPopup(k, study(null)).byCls("jpv-star").length, 0, k); });
+  eq(starPopup("咳", study(null)).byCls("jpv-star").length, 1);
+});
+
+out("Vault words");
+
+test("same word with different readings stays separate", function () {
+  var d = t.buildNoteDictionary("辛(から)い料理。人生は辛(つら)い。");
+  eq(d.entries.filter(function (e) { return e.word === "辛"; }).map(function (e) { return e.reading; }).sort(), ["から", "つら"]);
+});
+
+test("a reading-less row joins the only reading of the same word", function () {
+  var md = "| 단어 | 뜻 |\n|---|---|\n| 参加 | 참가 |\n\n参加(さんか)します。";
+  var e = t.buildNoteDictionary(md).entries.filter(function (x) { return x.word === "参加"; });
+  eq(e.map(function (x) { return [x.reading, x.meaning]; }), [["さんか", "참가"]]);
+});
+
+test("vault mode keeps only words with a kana reading", function () {
+  var md = [
+    "## 会议 - notes",
+    "",
+    "| 词语 | Reading | Meaning |",
+    "|---|---|---|",
+    "| 会议 | huìyì | meeting |",
+    "",
+    "| Word | Meaning |",
+    "|---|---|",
+    "| 料理 | cooking |",
+    "",
+    "材料(ざいりょう)を買う。",
+  ].join("\n");
+  var words = t.buildNoteDictionary(md, { requireReading: true }).entries.map(function (e) { return e.word; });
+  eq(words, ["材料"]);
+});
+
+test("a word cell with the reading after okurigana is cleaned", function () {
+  var md = "| 단어 | 읽기 | 뜻 |\n|---|---|---|\n| 煮る(にる) | にる | 삶다 |";
+  eq(t.buildNoteDictionary(md).entries.map(function (e) { return [e.word, e.reading]; }), [["煮る", "にる"]]);
+  var md2 = "| 단어 | 뜻 |\n|---|---|\n| 煮る（にる） | 삶다 |";
+  eq(t.buildNoteDictionary(md2).entries.map(function (e) { return [e.word, e.reading]; }), [["煮る", "にる"]]);
+});
+
+out("Example sentences");
+
+function ex(md, k) {
+  return t.extractSentences(md, k, 5).map(function (s) { return s.text; });
+}
+
+test("splits lines first, then on 。！？", function () {
+  eq(ex("料理を作る。おいしい料理です！\n料理が好き", "料"), ["料理を作る。", "おいしい料理です！", "料理が好き"]);
+});
+
+test("Chinese lines are not examples, even next to Japanese ones", function () {
+  eq(ex("我喜欢做料理\n料理を作ります。", "料"), ["料理を作ります。"]);
+});
+
+test("readings do not count as kana", function () {
+  eq(ex("料理(りょうり)\n料理(りょうり)を作る。", "料"), ["料理(りょうり)を作る。"]);
+});
+
+test("headings, code, frontmatter and callout titles are skipped", function () {
+  var md = "---\ntitle: 料理です\n---\n## 料理です\n```\n料理です\n```\n> [!note] 料理です\n> 料理を作る。";
+  eq(ex(md, "料"), ["料理を作る。"]);
+});
+
+test("table cells count only when they are sentences", function () {
+  var md = "| 単語 | 例文 |\n|---|---|\n| 料理(りょうり)する | 料理(りょうり)を作(つく)ります。(요리를 만들어요.) |";
+  eq(ex(md, "料"), ["料理(りょうり)を作(つく)ります。"]);
+});
+
+test("list markers and markdown are removed", function () {
+  eq(ex("1. **料理**を[[作る]]。\n- [x] [料理](http://x)が好き。", "料"), ["料理を作る。", "料理が好き。"]);
+});
+
+test("long sentences are cut around the kanji", function () {
+  var long = new Array(80).join("あ") + "料理です" + new Array(80).join("い") + "。";
+  var s = ex(long, "料")[0];
+  assert(s.indexOf("料") >= 0, "kanji cut off");
+  assert(s.length <= 122, "too long: " + s.length);
+});
+
+test("stops at the limit", function () {
+  eq(t.extractSentences("料理です。料理です。料理です。", "料", 2).length, 2);
+});
+
+test("example pieces keep readings and mark the studied kanji", function () {
+  eq(t.exampleSegments("料理(りょうり)を作る。", "料"), [
+    { ruby: [{ text: "料", hit: true }, { text: "理", hit: false }], rt: "りょうり" },
+    { text: "を作る。", hit: false },
+  ]);
+  eq(t.exampleSegments("材料を買う", "料"), [
+    { text: "材", hit: false },
+    { text: "料", hit: true },
+    { text: "を買う", hit: false },
+  ]);
+});
+
+test("Korean or English text around a Japanese word is not an example", function () {
+  eq(ex("암기 꿀팁: 炒める/煮る 순서로 외운다.\n豆を煮ます。", "煮"), ["豆を煮ます。"]);
+  eq(ex("Tip: remember 煮る as boiling things.\n野菜を煮た。", "煮"), ["野菜を煮た。"]);
+});
+
+test("a translation right after the sentence is kept with it", function () {
+  var s = t.extractSentences("豆(まめ)を煮(に)ます。(콩을 삶아요.)", "煮", 5);
+  eq([s[0].text, s[0].translation], ["豆(まめ)を煮(に)ます。", "콩을 삶아요."]);
+});
+
+out("Part of speech");
+
+function pos(s) { return t.posGroups(s).sort(); }
+
+test("note labels in several languages", function () {
+  eq(pos("명사·동사"), ["noun", "verb"]);
+  eq(pos("noun / suru-verb"), ["noun", "verb"]);
+  eq(pos("動詞"), ["verb"]);
+  eq(pos("な형용사"), ["adj"]);
+  eq(pos("Noun (n.)"), ["noun"]);
+  eq(pos("adjetivo"), ["adj"]);
+});
+
+test("words are matched whole, not inside other words", function () {
+  eq(pos("助動詞"), ["other"]);
+  eq(pos("adverb"), ["other"]);
+  eq(pos("대명사"), ["other"]);
+  eq(pos(""), ["other"]);
+  eq(pos("grammar"), ["other"]);
+});
+
+out("Vault index");
+
+function vault(files) {
+  var reads = [];
+  return {
+    reads: reads,
+    getMarkdownFiles: function () {
+      return Object.keys(files).map(function (p) { return { path: p, basename: p.replace(/.*\//, "").replace(/\.md$/, ""), stat: { mtime: files[p].mtime } }; });
+    },
+    cachedRead: function (f) { reads.push(f.path); return SyncPromise.resolve(files[f.path].text); },
+  };
+}
+
+function index(files, folder) {
+  var v = vault(files);
+  var idx = new t.VaultIndex({ vault: v }, function () { return folder || ""; }, function () { return SyncPromise.resolve(); });
+  return { v: v, idx: idx };
+}
+
+var NOTES = {
+  "jp/a.md": { mtime: 1, text: "| 단어 | 읽기 | 품사 | 뜻 |\n|---|---|---|---|\n| 料理 | りょうり | 명사 | 요리 |\n\n料理(りょうり)を作る。" },
+  "jp/b.md": { mtime: 2, text: "材料(ざいりょう)を買う。料理(りょうり)も好き。" },
+  "cn/c.md": { mtime: 3, text: "我喜欢做料理" },
+};
+
+test("counts notes where the kanji is on a Japanese line", function () {
+  var i = index(NOTES);
+  i.idx.refresh();
+  eq(i.idx.count("料"), 2);
+  eq(i.idx.count("材"), 1);
+});
+
+test("words from all notes, merged by word and reading", function () {
+  var i = index(NOTES);
+  i.idx.refresh();
+  var w = i.idx.words("料");
+  eq(w.map(function (e) { return e.word; }), ["料理", "材料"]);
+  eq([w[0].reading, w[0].meaning, w[0].pos], ["りょうり", "요리", "명사"]);
+});
+
+test("only changed notes are read again; deleted ones are dropped", function () {
+  var files = JSON.parse(JSON.stringify(NOTES));
+  var i = index(files);
+  i.idx.refresh();
+  i.v.reads.length = 0;
+  files["jp/b.md"].mtime = 9;
+  delete files["jp/a.md"];
+  i.idx.refresh();
+  eq(i.v.reads, ["jp/b.md"]);
+  eq(i.idx.count("料"), 1);
+});
+
+test("a note whose size changed is read again even with the same mtime", function () {
+  var files = JSON.parse(JSON.stringify(NOTES));
+  var v = vault(files);
+  var base = v.getMarkdownFiles;
+  v.getMarkdownFiles = function () {
+    return base().map(function (f) { f.stat.size = files[f.path].text.length; return f; });
+  };
+  var idx = new t.VaultIndex({ vault: v }, function () { return ""; }, function () { return SyncPromise.resolve(); });
+  idx.refresh();
+  files["cn/c.md"].text = "料理を作ります。";
+  idx.refresh();
+  eq(idx.count("料"), 3);
+});
+
+test("search folder limits the notes", function () {
+  var i = index(NOTES, "cn/");
+  i.idx.refresh();
+  eq(i.idx.count("料"), 0);
+  var j = index(NOTES, "jp");
+  j.idx.refresh();
+  eq(j.idx.count("料"), 2);
+});
+
+test("examples come from the newest notes first", function () {
+  var i = index(NOTES);
+  i.idx.refresh();
+  var got;
+  i.idx.examples("料", 5).then(function (x) { got = x; });
+  eq(got.map(function (e) { return [e.path, e.text]; }), [
+    ["jp/b.md", "材料(ざいりょう)を買う。"],
+    ["jp/b.md", "料理(りょうり)も好き。"],
+    ["jp/a.md", "料理(りょうり)を作る。"],
+  ]);
+});
+
+test("inline readings that are only the start of a fuller word are dropped", function () {
+  var files = {
+    "a.md": { mtime: 1, text: "| 단어 | 읽기 | 품사 | 뜻 |\n|---|---|---|---|\n| 煮る | にる | 동사 | 삶다 |" },
+    "b.md": { mtime: 2, text: "豆(まめ)を煮(に)ます。野菜(やさい)を煮(に)た。" },
+  };
+  var i = index(files);
+  i.idx.refresh();
+  eq(i.idx.words("煮").map(function (w) { return w.word; }), ["煮る"]);
+});
+
+test("a refresh asked for while one runs starts again afterwards", function () {
+  var files = JSON.parse(JSON.stringify(NOTES));
+  var v = vault(files);
+  var pending = [];
+  v.cachedRead = function (f) {
+    return new SyncPromise(function (res) { pending.push(function () { res(files[f.path].text); }); });
+  };
+  var idx = new t.VaultIndex({ vault: v }, function () { return ""; }, function () { return SyncPromise.resolve(); });
+  idx.refresh();
+  files["jp/new.md"] = { mtime: 5, text: "料理(りょうり)を作る。" };
+  idx.refresh();
+  while (pending.length) pending.shift()();
+  eq(idx.count("料"), 3);
+  assert(!idx.running, "still running");
+});
+
+test("counts are cached until the index changes", function () {
+  var files = JSON.parse(JSON.stringify(NOTES));
+  var i = index(files);
+  i.idx.refresh();
+  eq(i.idx.count("料"), 2);
+  files["jp/c.md"] = { mtime: 7, text: "料理です。" };
+  i.idx.refresh();
+  eq(i.idx.count("料"), 3);
+});
+
+test("examples from the index keep their translation", function () {
+  var i = index({ "a.md": { mtime: 1, text: "豆(まめ)を煮(に)ます。(콩을 삶아요.)" } });
+  i.idx.refresh();
+  var got;
+  i.idx.examples("煮", 5).then(function (x) { got = x; });
+  eq(got[0].translation, "콩을 삶아요.");
+});
+
+out("Kanji list");
+
+function entries(o) {
+  var k = {};
+  Object.keys(o).forEach(function (c) { k[c] = { status: o[c][0], added: o[c][1], updated: o[c][2] }; });
+  return k;
+}
+
+var LIST = entries({ "料": ["learning", 1, 5], "理": ["new", 3, 3], "材": ["known", 2, 9], "外": ["removed", 4, 4] });
+
+test("group by status: new, learning, known; removed kanji left out", function () {
+  var g = t.groupKanji(LIST, "status", { count: function () { return 0; } });
+  eq(g.map(function (x) { return [x.key, x.items]; }), [["new", ["理"]], ["learning", ["料"]], ["known", ["材"]]]);
+});
+
+test("recently added first", function () {
+  eq(t.groupKanji(LIST, "recent", { count: function () { return 0; } })[0].items, ["理", "材", "料"]);
+});
+
+test("most seen first", function () {
+  var c = { "料": 5, "理": 1, "材": 9 };
+  eq(t.groupKanji(LIST, "frequent", { count: function (k) { return c[k]; } })[0].items, ["材", "料", "理"]);
+});
+
+test("plugin registers the kanji list view and its command", function () {
+  var b = boot({ language: "en" });
+  eq(b.calls.views, ["kanji-zoom-list"]);
+  eq(b.calls.commands.map(function (c) { return c.id; }), ["open-viewer", "open-kanji-list", "export-kanji-list", "import-kanji-list"]);
 });
 
 out("RESULT pass=" + __results.pass + " fail=" + __results.fail);
