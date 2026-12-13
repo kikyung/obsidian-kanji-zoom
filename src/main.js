@@ -19,6 +19,7 @@ const {
   PluginSettingTab,
   Setting,
   Notice,
+  Scope,
 } = obsidian;
 
 // Replaced by tools/build.py with the contents of data/kanji.json
@@ -699,6 +700,11 @@ const MAX_EXAMPLE = 120;
 
 /** Lines outside frontmatter and code blocks. */
 function codeFreeLines(markdown) {
+  return codeFreeEntries(markdown).map((e) => e.text);
+}
+
+/** Same lines with their 0-based line numbers, so an example can link back to its line. */
+function codeFreeEntries(markdown) {
   const lines = markdown.split(/\r?\n/);
   const out = [];
   let i = 0;
@@ -718,7 +724,7 @@ function codeFreeLines(markdown) {
       else if (f[1] === fence) fence = null;
       continue;
     }
-    if (!fence) out.push(lines[i]);
+    if (!fence) out.push({ text: lines[i], line: i });
   }
   return out;
 }
@@ -729,16 +735,17 @@ function codeFreeLines(markdown) {
  */
 function sentenceBlocks(markdown) {
   const out = [];
-  for (const line of codeFreeLines(markdown)) {
-    let s = line.replace(/^(\s*>)+\s?/, "");
+  for (const entry of codeFreeEntries(markdown)) {
+    const line = entry.line;
+    let s = entry.text.replace(/^(\s*>)+\s?/, "");
     if (/^\s*\[!/.test(s) || /^\s{0,3}#{1,6}\s/.test(s)) continue;
     if (/^\s*\|/.test(s)) {
       if (/^\s*\|?\s*:?-{2,}/.test(s)) continue;
-      for (const c of splitRow(s)) out.push({ text: c, cell: true });
+      for (const c of splitRow(s)) out.push({ text: c, cell: true, line });
       continue;
     }
     s = s.replace(/^\s*([-*+]|\d+[.)])\s+(\[.\]\s+)?/, "");
-    out.push({ text: s, cell: false });
+    out.push({ text: s, cell: false, line });
   }
   return out;
 }
@@ -778,7 +785,7 @@ function extractSentences(markdown, k, max) {
       if (!s || (block.cell && !SENTENCE_END.test(s))) continue;
       const base = stripReadings(s);
       if (base.indexOf(k) < 0 || !looksJapanese(base)) continue;
-      const item = { text: cutAround(s, k) };
+      const item = { text: cutAround(s, k), line: block.line };
       // "(콩을 삶아요.)" right after the sentence is its translation
       const next = pieces[i + 1] ? TRANSLATION.exec(pieces[i + 1].replace(/[。！？]$/, "")) : null;
       if (next && !looksJapanese(next[1])) item.translation = next[1].trim();
@@ -1142,12 +1149,27 @@ function wheelZoomStep(acc, deltaY, deltaMode) {
   return { steps, acc: total };
 }
 
+// Reading positions, kept for this session only: note (and section) → scroll ratio
+const MAX_SCROLL_MEMORY = 50;
+function rememberScroll(map, key, ratio) {
+  if (!key) return;
+  map.delete(key); // re-insert so the most recent note is kept longest
+  if (ratio > 0) map.set(key, ratio);
+  while (map.size > MAX_SCROLL_MEMORY) map.delete(map.keys().next().value);
+}
+function scrollRatioOf(el) {
+  const room = el.scrollHeight - el.clientHeight;
+  return room > 0 ? Math.min(1, Math.max(0, el.scrollTop / room)) : 0;
+}
+
 class JpViewerModal extends Modal {
-  constructor(plugin, file, markdown, fullMarkdown) {
+  /** section: the heading line when only one section is shown (keeps its own reading position) */
+  constructor(plugin, file, markdown, fullMarkdown, section) {
     super(plugin.app);
     this.plugin = plugin;
     this.file = file;
     this.markdown = markdown;
+    this.scrollKey = file ? file.path + (section ? "\u0000" + section : "") : "";
     this.dict = buildNoteDictionary(fullMarkdown || markdown);
     this.component = new Component();
     this.popup = null;
@@ -1258,6 +1280,8 @@ class JpViewerModal extends Modal {
       await MarkdownRenderer.renderMarkdown(md, body, sourcePath, this.component);
     }
     enhanceRendered(body);
+    this.scrollEl = scroll;
+    this.restoreScroll();
 
     plugin.loadKanjiData();
 
@@ -1288,7 +1312,45 @@ class JpViewerModal extends Modal {
     scroll.addEventListener("scroll", () => this.hidePopup(), { passive: true });
   }
 
+  /* ---------- reading position ---------- */
+
+  restoreScroll() {
+    const memory = this.plugin.scrollMemory;
+    const ratio = memory && memory.get(this.scrollKey);
+    const el = this.scrollEl;
+    if (!ratio || !el) return;
+    const apply = () => {
+      el.scrollTop = ratio * Math.max(0, el.scrollHeight - el.clientHeight);
+    };
+    apply();
+    // Layout may settle a frame later (fonts, ruby); try once more
+    if (window.requestAnimationFrame) window.requestAnimationFrame(apply);
+  }
+
+  saveScroll() {
+    const memory = this.plugin.scrollMemory;
+    if (memory && this.scrollEl) rememberScroll(memory, this.scrollKey, scrollRatioOf(this.scrollEl));
+  }
+
   /* ---------- popup ---------- */
+
+  /**
+   * While the popup is open, Esc closes the popup instead of the whole viewer:
+   * a child scope on top of the modal's scope takes Esc and passes other keys on.
+   */
+  holdEscape() {
+    const keymap = this.app && this.app.keymap;
+    if (this.popupScope || !keymap || !Scope) return;
+    this.popupScope = new Scope(this.scope);
+    this.popupScope.register([], "Escape", () => (this.hidePopup(), false));
+    keymap.pushScope(this.popupScope);
+  }
+
+  releaseEscape() {
+    if (!this.popupScope) return;
+    this.app.keymap.popScope(this.popupScope);
+    this.popupScope = null;
+  }
 
   ensurePopup() {
     if (this.popup) return this.popup;
@@ -1313,6 +1375,7 @@ class JpViewerModal extends Modal {
     if (this.popup) this.popup.addClass("jpv-hidden");
     if (this.activeSpan) this.activeSpan.removeClass("jpv-active");
     this.activeSpan = null;
+    this.releaseEscape();
   }
 
   showPopup(span) {
@@ -1325,6 +1388,7 @@ class JpViewerModal extends Modal {
     this.activeSpan = span;
     span.addClass("jpv-active");
     this.placePopup(span);
+    this.holdEscape();
   }
 
   placePopup(span) {
@@ -1464,6 +1528,8 @@ class JpViewerModal extends Modal {
   }
 
   onClose() {
+    this.saveScroll();
+    this.releaseEscape();
     clearTimeout(this.showTimer);
     clearTimeout(this.hideTimer);
     if (this.onWheel) this.modalEl.removeEventListener("wheel", this.onWheel);
@@ -1687,6 +1753,27 @@ class KanjiListView extends ItemView {
     });
   }
 
+  /**
+   * Open an example's note at its line. Reuses a tab that already shows the note,
+   * then the tab the last example opened, and only otherwise opens a new tab
+   * (the list itself must stay open).
+   */
+  openExample(item) {
+    const ws = this.app.workspace;
+    const leaves = ws.getLeavesOfType("markdown");
+    const showing = leaves.find((l) => l.view && l.view.file && l.view.file.path === item.file.path);
+    const eState = typeof item.line === "number" ? { line: item.line } : undefined;
+    if (showing) {
+      ws.setActiveLeaf(showing, { focus: true });
+      if (eState && showing.view.setEphemeralState) showing.view.setEphemeralState(eState);
+      return Promise.resolve();
+    }
+    const reuse = this.exampleLeaf && leaves.indexOf(this.exampleLeaf) >= 0 ? this.exampleLeaf : null;
+    const leaf = reuse || ws.getLeaf("tab");
+    this.exampleLeaf = leaf;
+    return Promise.resolve(leaf.openFile(item.file, { active: true, eState }));
+  }
+
   renderDetail(el, k) {
     const plugin = this.plugin;
     const s = plugin.settings;
@@ -1800,9 +1887,7 @@ class KanjiListView extends ItemView {
         });
         link.addEventListener("click", (evt) => {
           evt.preventDefault();
-          Promise.resolve()
-            .then(() => this.app.workspace.getLeaf(true).openFile(item.file))
-            .catch((e) => console.error("[kanji-zoom] could not open note", e));
+          this.openExample(item).catch((e) => console.error("[kanji-zoom] could not open note", e));
         });
       }
     });
@@ -1849,6 +1934,7 @@ class JpViewerPlugin extends Plugin {
     this.kanjiLoading = null;
     this.actionEls = [];
     this.saveTimer = null;
+    this.scrollMemory = new Map();
     // Register everything synchronously with defaults, then merge saved settings
     // into the same object (modals/settings tab keep a reference to it).
     this.settings = Object.assign({}, DEFAULT_SETTINGS);
@@ -1906,7 +1992,8 @@ class JpViewerPlugin extends Plugin {
         if (!file) return;
         const full = await this.app.vault.cachedRead(file);
         const md = info ? sliceSection(full, info.lineStart) : full;
-        new JpViewerModal(this, file, md, full).open();
+        const heading = info ? full.split(/\r?\n/)[info.lineStart] : "";
+        new JpViewerModal(this, file, md, full, heading).open();
       });
       h.appendChild(btn);
     });
@@ -2207,6 +2294,8 @@ module.exports.__test = {
   isStudyKanji,
   buildNoteDictionary,
   wheelZoomStep,
+  rememberScroll,
+  scrollRatioOf,
   sliceSection,
   stripReadings,
   JpViewerModal,

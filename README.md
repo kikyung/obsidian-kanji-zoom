@@ -31,7 +31,7 @@ In Obsidian, go to **Settings → Community plugins → Browse**, search for **K
 3. Turn on **Furigana** to show readings such as `参加(さんか)` or `参加（さんか）` above the kanji.
 4. Hover over a kanji, or tap it on mobile, to open its popup.
 
-On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the viewer, or drag its toolbar to move the window.
+On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the kanji popup, and again to close the viewer. Drag the toolbar to move the window. When you open the same note again during a session, the viewer returns to where you stopped reading.
 
 ## Build your kanji list
 
@@ -40,7 +40,7 @@ On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scroll
 3. Cards are grouped by status. You can also group them by most recently added or most seen. The number on a card is how many notes the kanji appears in.
 4. Select a card to see:
    - the words that use the kanji in your notes, with readings and meanings, filterable by part of speech;
-   - example sentences from your notes with furigana, the kanji highlighted, and a link back to the note.
+   - example sentences from your notes with furigana, the kanji highlighted, and a link that opens the note at that sentence.
 5. Turn on **Hide meanings** to quiz yourself. Select a hidden meaning to reveal it.
 
 By default the list reads every note in your vault. To limit it to your Japanese notes, set **Notes to search** to a folder in the settings.
