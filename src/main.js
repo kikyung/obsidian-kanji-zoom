@@ -36,7 +36,8 @@ const DEFAULT_SETTINGS = {
   meaningLang: "auto", // auto | en | fr | es | pt
   showKorean: null, // null = auto (on only when Obsidian is in Korean)
   searchFolder: "", // kanji list: notes to search ("" = whole vault)
-  listGroup: "status", // kanji list grouping: status | recent | frequent
+  listGroup: "status", // kanji list grouping: status | level | recent | frequent
+  listLevel: "all", // kanji list filter: all | 5 … 1 (N5 … N1) | none
 };
 
 const MEANING_LANGS = {
@@ -70,7 +71,8 @@ const STRINGS = {
     kun: "Kun",
     meaning: "Meaning",
     strokes: (n) => `${n} strokes`,
-    jlpt: (n) => `Old JLPT ${n}`,
+    jlpt: (n) => `N${n}`,
+    jlptHint: "JLPT level (unofficial list)",
     gradeEdu: (g) => `Kyōiku grade ${g}`,
     gradeJoyo: "Jōyō",
     gradeJinmei: "Jinmeiyō",
@@ -110,7 +112,11 @@ const STRINGS = {
     openList: "Kanji list",
     loading: "Loading…",
     groupBy: "Group by",
-    modes: { status: "Status", recent: "Recently added", frequent: "Most seen" },
+    modes: { status: "Status", level: "JLPT level", recent: "Recently added", frequent: "Most seen" },
+    show: "Show",
+    levelAll: "All levels",
+    levelNone: "No JLPT level",
+    levelEmpty: "No kanji in your list at this level.",
     remove: "Remove from list",
     legend: "Number on a card = notes it appears in",
     cardLabel: (k, st, n) => `${k}, ${st}, in ${n} note${n === 1 ? "" : "s"}`,
@@ -157,7 +163,8 @@ const STRINGS = {
     kun: "훈독",
     meaning: "뜻",
     strokes: (n) => `${n}획`,
-    jlpt: (n) => `구 JLPT ${n}급`,
+    jlpt: (n) => `N${n}`,
+    jlptHint: "JLPT 급수 (비공식 목록)",
     gradeEdu: (g) => `교육한자 ${g}학년`,
     gradeJoyo: "상용한자",
     gradeJinmei: "인명용 한자",
@@ -197,7 +204,11 @@ const STRINGS = {
     openList: "한자장",
     loading: "불러오는 중…",
     groupBy: "묶기",
-    modes: { status: "상태", recent: "최근 담음", frequent: "자주 나옴" },
+    modes: { status: "상태", level: "급수", recent: "최근 담음", frequent: "자주 나옴" },
+    show: "보기",
+    levelAll: "모든 급수",
+    levelNone: "급수 없음",
+    levelEmpty: "담은 한자 중에 이 급수인 글자가 없어요.",
     remove: "한자장에서 빼기",
     legend: "카드의 숫자 = 나온 노트 수",
     cardLabel: (k, st, n) => `${k}, ${st}, ${n}개 노트에 나옴`,
@@ -1004,13 +1015,40 @@ function exampleSegments(text, k) {
   return out;
 }
 
+/** JLPT level filter values, in list order: N5 first. "none" = not in any level. */
+const LEVEL_FILTERS = ["all", "5", "4", "3", "2", "1", "none"];
+
+/** A kanji's JLPT level (5 = N5 … 1 = N1), or 0 when it is in no level list. */
+function levelOf(data, k) {
+  const n = data && data[k] ? data[k].n : 0;
+  return n >= 1 && n <= 5 ? n : 0;
+}
+
+/** Only the kanji at the chosen level ("all", "5" … "1", "none"). */
+function filterLevel(kanji, want, level) {
+  if (!want || want === "all" || LEVEL_FILTERS.indexOf(want) < 0) return kanji;
+  const n = want === "none" ? 0 : Number(want);
+  const out = {};
+  for (const k of Object.keys(kanji)) if (level(k) === n) out[k] = kanji[k];
+  return out;
+}
+
 /**
  * Kanji in the list → [{ key, items }] for the chosen grouping.
  * ctx.count(k): number of notes the kanji appears in.
+ * ctx.level(k): JLPT level 5 … 1, or 0 (only needed for mode "level").
  */
 function groupKanji(kanji, mode, ctx) {
   const ks = Object.keys(kanji).filter((k) => kanji[k].status !== "removed");
   const tie = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  if (mode === "level") {
+    return [5, 4, 3, 2, 1, 0]
+      .map((n) => ({
+        key: n,
+        items: ks.filter((k) => ctx.level(k) === n).sort((a, b) => kanji[b].added - kanji[a].added || tie(a, b)),
+      }))
+      .filter((g) => g.items.length);
+  }
   if (mode === "recent") {
     return ks.length ? [{ key: "recent", items: ks.sort((a, b) => kanji[b].added - kanji[a].added || tie(a, b)) }] : [];
   }
@@ -1433,7 +1471,8 @@ class JpViewerModal extends Modal {
       headlineShown = true;
     }
     const badges = meta.createDiv({ cls: "jpv-pop-badges" });
-    if (info && info.jlpt) badges.createSpan({ cls: "jpv-badge", text: T.jlpt(info.jlpt) });
+    const level = levelOf(this.plugin.kanjiData, k);
+    if (level) badges.createSpan({ cls: "jpv-badge", text: T.jlpt(level), attr: { title: T.jlptHint, "aria-label": T.jlptHint + " " + T.jlpt(level) } });
     if (info && info.g) {
       const g = info.g <= 6 ? T.gradeEdu(info.g) : info.g === 8 ? T.gradeJoyo : T.gradeJinmei;
       badges.createSpan({ cls: "jpv-badge", text: g });
@@ -1661,6 +1700,19 @@ class KanjiListView extends ItemView {
       plugin.saveSettingsDebounced();
       this.render();
     });
+    const showLabel = bar.createEl("label", { text: T.show });
+    const levelSelect = showLabel.createEl("select", { cls: "dropdown" });
+    for (const v of LEVEL_FILTERS) {
+      const text = v === "all" ? T.levelAll : v === "none" ? T.levelNone : T.jlpt(v);
+      levelSelect.createEl("option", { text, attr: { value: v } });
+    }
+    const want = LEVEL_FILTERS.indexOf(String(s.listLevel)) >= 0 ? String(s.listLevel) : "all";
+    levelSelect.value = want;
+    levelSelect.addEventListener("change", () => {
+      s.listLevel = levelSelect.value;
+      plugin.saveSettingsDebounced();
+      this.render();
+    });
     const hideLabel = bar.createEl("label", { text: T.hideMeaning });
     const hide = hideLabel.createEl("input", { attr: { type: "checkbox" } });
     hide.checked = this.hideMeaning;
@@ -1679,12 +1731,17 @@ class KanjiListView extends ItemView {
     if (store.blocked) return void notice(T.notices.loadFailed);
     if (store.locked) return void notice(T.notices.studyLocked);
 
-    const groups = groupKanji(store.kanji, mode, { count: (k) => index.count(k) });
-    if (!groups.length) return void notice(T.listEmpty);
+    const level = (k) => levelOf(plugin.kanjiData, k);
+    const shown = filterLevel(store.kanji, want, level);
+    const groups = groupKanji(shown, mode, { count: (k) => index.count(k), level });
+    if (!groups.length) {
+      const any = Object.keys(store.kanji).some((k) => store.statusOf(k));
+      return void notice(any ? T.levelEmpty : T.listEmpty);
+    }
     const folder = String(s.searchFolder || "").trim();
     if (folder && !this.indexState && index.notes.size === 0) notice(T.noFolder(folder));
     root.createDiv({ cls: "jpv-list-legend", text: T.legend });
-    if (this.selected && !store.statusOf(this.selected)) this.selected = null;
+    if (this.selected && (!store.statusOf(this.selected) || !shown[this.selected])) this.selected = null;
 
     const body = root.createDiv({ cls: "jpv-list-body" + (this.selected ? " has-detail" : "") });
 
@@ -1693,6 +1750,8 @@ class KanjiListView extends ItemView {
     for (const g of groups) {
       if (mode === "status") {
         cards.createDiv({ cls: "jpv-list-group", text: `${T.status[g.key]} · ${g.items.length}` });
+      } else if (mode === "level") {
+        cards.createDiv({ cls: "jpv-list-group", text: `${g.key ? T.jlpt(g.key) : T.levelNone} · ${g.items.length}` });
       }
       const grid = cards.createDiv({ cls: "jpv-list-grid" });
       for (const k of g.items) {
@@ -2288,6 +2347,9 @@ module.exports.__test = {
   posGroups,
   VaultIndex,
   groupKanji,
+  filterLevel,
+  levelOf,
+  LEVEL_FILTERS,
   SettingsStore,
   parseStudy,
   mergeStudy,

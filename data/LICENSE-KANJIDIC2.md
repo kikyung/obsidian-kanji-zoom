@@ -9,8 +9,9 @@ The data is licensed under the
 [Creative Commons Attribution-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-sa/4.0/)
 (CC BY-SA 4.0).
 
-Changes made: the data was reduced to Jōyō kanji and kanji with a JLPT level, and only
-readings, Korean readings, meanings (English, French, Spanish, Portuguese), stroke count,
-grade and JLPT level were kept, converted to JSON by `tools/build_kanji.py`.
+Changes made: the data was reduced to Jōyō kanji and kanji with an (old) JLPT level, and only
+readings, Korean readings, meanings (English, French, Spanish, Portuguese), stroke count
+and grade were kept, converted to JSON by `tools/build_kanji.py`. KANJIDIC2's old JLPT
+levels are not kept; the `n` field comes from a separate list (see `LICENSE-JLPT.md`).
 
 The plugin's own source code is licensed separately under the MIT License (see `LICENSE`).

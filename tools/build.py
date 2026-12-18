@@ -28,7 +28,9 @@ def main():
     header = (
         "/* Kanji Zoom — built file, do not edit. Source: src/main.js\n"
         " * Kanji data: KANJIDIC2 © EDRDG, CC BY-SA 4.0 "
-        "(https://www.edrdg.org/edrdg/licence.html) */\n"
+        "(https://www.edrdg.org/edrdg/licence.html)\n"
+        " * JLPT levels: Jonathan Waller, JLPT Resources, CC BY "
+        "(https://www.tanos.co.uk/jlpt/) */\n"
     )
     out = header + src.replace(MARKER, blob)
     with open(os.path.join(ROOT, "main.js"), "w", encoding="utf-8") as f:
