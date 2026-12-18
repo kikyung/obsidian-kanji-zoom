@@ -164,6 +164,21 @@ def check_data():
     for key in ("on", "kun", "ko", "m"):
         if not sample.get(key):
             err(f"data/kanji.json: 参 is missing '{key}'")
+    old = [k for k, v in data.items() if "jlpt" in v]
+    if old:
+        err(f"data/kanji.json: {len(old)} kanji still have the old 'jlpt' field (run tools/build_kanji.py --jlpt-only)")
+    levels = load_json("data", "jlpt.json")
+    if levels is None:
+        return
+    for name, chars in levels.items():
+        n = int(name.lstrip("N"))
+        wrong = [k for k in chars if data.get(k, {}).get("n") != n]
+        if wrong:
+            err(f"data/kanji.json: {len(wrong)} {name} kanji lack n={n} (run tools/build_kanji.py --jlpt-only)")
+    listed = sum(len(v) for v in levels.values())
+    tagged = sum(1 for v in data.values() if "n" in v)
+    if tagged != listed:
+        err(f"data/kanji.json: {tagged} kanji have 'n' but data/jlpt.json lists {listed}")
 
 
 def build():
