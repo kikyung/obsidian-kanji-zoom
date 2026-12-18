@@ -37,7 +37,7 @@ On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scroll
 
 1. In the kanji popup, select **☆ Add** to save the kanji. Then pick **New**, **Learning**, or **Known** to track your progress.
 2. Select **★ Kanji list** in the viewer toolbar, or run **Kanji Zoom: Open kanji list**, to open the list in a tab.
-3. Cards are grouped by status. You can also group them by most recently added or most seen. The number on a card is how many notes the kanji appears in.
+3. Cards are grouped by status. You can also group them by JLPT level (N5 to N1), most recently added or most seen, and show only one level. The number on a card is how many notes the kanji appears in.
 4. Select a card to see:
    - the words that use the kanji in your notes, with readings and meanings, filterable by part of speech;
    - example sentences from your notes with furigana, the kanji highlighted, and a link that opens the note at that sentence.
@@ -53,7 +53,7 @@ Your list is saved with the plugin's settings. To keep a copy with your notes, u
 
 ## Kanji lookups and languages
 
-The built-in KANJIDIC2 dictionary covers about 3,000 kanji and works offline. The popup shows on and kun readings, meanings, stroke count, school grade, and the old JLPT level when available.
+The built-in KANJIDIC2 dictionary covers about 3,000 kanji and works offline. The popup shows on and kun readings, meanings, stroke count, school grade, and the JLPT level (N5 to N1) when the kanji is on the level list. There is no official JLPT kanji list, so the levels come from Jonathan Waller's unofficial list.
 
 Meanings are available in English, French, Spanish, and Portuguese. Kanji Zoom follows Obsidian's language by default, and you can choose a dictionary language in the settings. Missing translations fall back to English. The interface is available in English and Korean. When Obsidian is set to Korean, Korean hanja readings are shown by default.
 
@@ -93,4 +93,5 @@ If Kanji Zoom helps with your studies, you can [buy me a coffee](https://buymeac
 ## License
 
 - Code: [MIT](LICENSE)
-- Kanji data: [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project) © Electronic Dictionary Research and Development Group, used under [CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html). See [data/LICENSE-KANJIDIC2.md](data/LICENSE-KANJIDIC2.md). JLPT levels are the old four-level ones from KANJIDIC2.
+- Kanji data: [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project) © Electronic Dictionary Research and Development Group, used under [CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html). See [data/LICENSE-KANJIDIC2.md](data/LICENSE-KANJIDIC2.md).
+- JLPT levels (N5 to N1): Jonathan Waller's [JLPT Resources](https://www.tanos.co.uk/jlpt/), used under CC BY, via [kanjiapi.dev](https://kanjiapi.dev/). See [data/LICENSE-JLPT.md](data/LICENSE-JLPT.md).

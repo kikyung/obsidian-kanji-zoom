@@ -450,6 +450,7 @@ function PopEl(cls, text) {
 }
 PopEl.prototype._make = function (o) {
   var c = new PopEl(o && o.cls, o && o.text);
+  c.attr = (o && o.attr) || {};
   this.kids.push(c);
   return c;
 };
@@ -1142,6 +1143,79 @@ test("recently added first", function () {
 test("most seen first", function () {
   var c = { "料": 5, "理": 1, "材": 9 };
   eq(t.groupKanji(LIST, "frequent", { count: function (k) { return c[k]; } })[0].items, ["材", "料", "理"]);
+});
+
+test("JLPT levels are N5 to N1 from the level list, not KANJIDIC2's old four levels", function () {
+  var d = t.EMBEDDED_KANJI;
+  eq([t.levelOf(d, "休"), t.levelOf(d, "料"), t.levelOf(d, "亜")], [5, 4, 1]);
+  eq(t.levelOf(d, "々"), 0, "not in the data");
+  var tagged = Object.keys(d).filter(function (k) { return d[k].n; });
+  eq(tagged.length, 2211);
+  assert(!Object.keys(d).some(function (k) { return "jlpt" in d[k]; }), "old jlpt field left in the data");
+  eq([t.STRINGS.en.jlpt(3), t.STRINGS.ko.jlpt(3)], ["N3", "N3"]);
+});
+
+var LEVEL = { "料": 4, "理": 4, "材": 3, "外": 5, "鬱": 0 };
+function levelFn(k) { return LEVEL[k] || 0; }
+
+test("group by JLPT level: N5 first, kanji with no level last", function () {
+  var list = entries({ "料": ["learning", 1, 5], "理": ["new", 3, 3], "材": ["known", 2, 9], "鬱": ["new", 5, 5], "外": ["removed", 4, 4] });
+  var g = t.groupKanji(list, "level", { count: function () { return 0; }, level: levelFn });
+  eq(g.map(function (x) { return [x.key, x.items]; }), [[4, ["理", "料"]], [3, ["材"]], [0, ["鬱"]]]);
+});
+
+test("level filter keeps only that level; all and unknown values keep everything", function () {
+  var list = entries({ "料": ["learning", 1, 5], "材": ["known", 2, 9], "鬱": ["new", 5, 5] });
+  eq(Object.keys(t.filterLevel(list, "4", levelFn)), ["料"]);
+  eq(Object.keys(t.filterLevel(list, "none", levelFn)), ["鬱"]);
+  eq(Object.keys(t.filterLevel(list, "1", levelFn)), []);
+  assert(t.filterLevel(list, "all", levelFn) === list);
+  assert(t.filterLevel(list, "N9", levelFn) === list);
+});
+
+/** The kanji list view drawn into PopEl, with a store and an empty note index. */
+function renderList(kanji, settings) {
+  var L = load({ language: "ko" });
+  var store = {
+    kanji: kanji,
+    statusOf: function (k) { return kanji[k] && kanji[k].status !== "removed" ? kanji[k].status : null; },
+  };
+  var plugin = {
+    settings: Object.assign({}, L.t.DEFAULT_SETTINGS, settings),
+    store: store,
+    kanjiData: L.t.EMBEDDED_KANJI,
+    getVaultIndex: function () { return { count: function () { return 0; }, notes: { size: 1 } }; },
+    saveSettingsDebounced: function () {},
+  };
+  var view = Object.create(L.t.KanjiListView.prototype);
+  view.plugin = plugin;
+  view.contentEl = new PopEl("jpv-list");
+  view.ready = true;
+  view.render();
+  return view.contentEl;
+}
+PopEl.prototype.setText = function (s) { this.text = s; };
+
+test("kanji list grouped by level shows N5 … N1 headings", function () {
+  var root = renderList(entries({ "休": ["new", 1, 1], "料": ["learning", 2, 2], "亜": ["known", 3, 3] }), { listGroup: "level" });
+  eq(root.byCls("jpv-list-group").map(function (e) { return e.text; }), ["N5 · 1", "N4 · 1", "N1 · 1"]);
+});
+
+test("kanji list level filter shows one level, and says so when it is empty", function () {
+  var list = entries({ "休": ["new", 1, 1], "料": ["learning", 2, 2] });
+  var root = renderList(list, { listLevel: "4" });
+  eq(root.byCls("jpv-card-char").map(function (e) { return e.text; }), ["料"]);
+  root = renderList(list, { listLevel: "2" });
+  eq(root.byCls("jpv-list-empty").map(function (e) { return e.text; }), ["담은 한자 중에 이 급수인 글자가 없어요."]);
+  root = renderList({}, { listLevel: "2" });
+  assert(root.byCls("jpv-list-empty")[0].text.indexOf("한자장이 비어 있어요") === 0, "empty list message");
+});
+
+test("popup shows the N level with an unofficial-list hint", function () {
+  var el = popup("ko", "休", "");
+  var badge = el.byCls("jpv-badge")[0];
+  eq(badge.text, "N5");
+  eq(badge.attr.title, "JLPT 급수 (비공식 목록)");
 });
 
 test("plugin registers the kanji list view and its command", function () {
