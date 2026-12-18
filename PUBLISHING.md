@@ -7,7 +7,7 @@ Kanji Zoom을 릴리스하고 Obsidian 커뮤니티 디렉터리에 등록·유�
 | 항목 | 상태 |
 | --- | --- |
 | 저장소 | [kikyung/obsidian-kanji-zoom](https://github.com/kikyung/obsidian-kanji-zoom) (public) |
-| 최신 릴리스 | [0.2.1](https://github.com/kikyung/obsidian-kanji-zoom/releases/tag/0.2.1) |
+| 최신 릴리스 | [0.2.2](https://github.com/kikyung/obsidian-kanji-zoom/releases/tag/0.2.2) |
 | 커뮤니티 디렉터리 | 등록 전 |
 | 베타 배포 | BRAT에서 `kikyung/obsidian-kanji-zoom`으로 설치 가능 |
 
@@ -51,7 +51,7 @@ Kanji Zoom을 릴리스하고 Obsidian 커뮤니티 디렉터리에 등록·유�
 | 요건 | 현재 값 |
 | --- | --- |
 | 저장소 루트 파일 | `README.md`, `LICENSE`, `manifest.json` |
-| 릴리스 태그 | manifest `version`과 동일 (`0.2.1`) |
+| 릴리스 태그 | manifest `version`과 동일 (`0.2.2`) |
 | 릴리스 첨부 | `main.js`, `manifest.json`, `styles.css` |
 | 플러그인 id | `kanji-zoom` — 고유, "obsidian" 미포함 |
 
@@ -67,7 +67,7 @@ Kanji Zoom을 릴리스하고 Obsidian 커뮤니티 디렉터리에 등록·유�
 | 기본 단축키 | 지정하지 않음 (사용자가 직접 설정) |
 | 모바일 호환 | Node 전용 모듈 미사용, 정규식 lookbehind 미사용 |
 | 네트워크 | 외부 요청 없음 (한자 사전은 `main.js`에 내장) |
-| 데이터 라이선스 | KANJIDIC2 출처를 README, LICENSE, `main.js` 헤더에 표기 |
+| 데이터 라이선스 | KANJIDIC2와 JLPT 급수 목록(Jonathan Waller, CC BY) 출처를 README, `data/LICENSE-*.md`, `main.js` 헤더에 표기 |
 
 ## 후원 링크
 
