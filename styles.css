@@ -5,6 +5,7 @@
   height: 100vh;
   max-width: 100vw;
   max-height: 100vh;
+  border: 0;
   border-radius: 0;
   padding: 0;
   display: flex;
@@ -12,8 +13,11 @@
   background: var(--background-primary);
 }
 
-/* We have our own close button in the toolbar */
-.modal.jpv-modal .modal-close-button { display: none; }
+/* The toolbar replaces Obsidian's close button and header. An empty header would also
+   push the toolbar down and leave a strip at the top that cannot drag the window. */
+.modal.jpv-modal > .modal-close-button,
+.modal.jpv-modal > .modal-header-button,
+.modal.jpv-modal > .modal-header { display: none; }
 
 .jpv-modal .modal-content {
   flex: 1;
@@ -41,6 +45,20 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.jpv-toolbar .jpv-size {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 12px;
+}
+.jpv-toolbar .jpv-size input { width: 160px; min-width: 0; margin: 0; }
+.jpv-toolbar .jpv-size-value {
+  min-width: 2.6em;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -81,7 +99,7 @@ body.is-mobile .modal.jpv-modal .jpv-toolbar button {
 /* The full-screen viewer covers Obsidian's title bar, so the toolbar takes over
    as the window drag region (desktop app). Controls stay clickable. */
 .jpv-toolbar { -webkit-app-region: drag; }
-.jpv-toolbar button, .jpv-panel { -webkit-app-region: no-drag; }
+.jpv-toolbar .jpv-size, .jpv-toolbar button, .jpv-panel { -webkit-app-region: no-drag; }
 
 /* macOS hidden title bar: keep the title clear of the traffic-light buttons */
 body.mod-macos.is-hidden-frameless:not(.is-fullscreen) .jpv-toolbar { padding-left: 84px; }
@@ -181,6 +199,7 @@ body.is-mobile .modal.jpv-modal .jpv-panel-fonts button { height: 44px; }
   padding: 32px var(--jpv-pad) 120px;
   font-size: var(--jpv-size);
   line-height: var(--jpv-line);
+  overflow-wrap: break-word;
   user-select: text;
 }
 
@@ -372,10 +391,16 @@ body.is-mobile .jpv-popup .jpv-pop-study button { min-height: 40px; }
   box-shadow: none;
 }
 .jpv-section-btn:hover { opacity: 1; }
+.jpv-body .jpv-section-btn { display: none; }
 
 @media (max-width: 600px) {
   .jpv-body { --jpv-pad: 16px; padding: 20px var(--jpv-pad) calc(45vh + 24px); }
   .jpv-toolbar { padding-left: 16px; }
+  /* The size slider takes the title's place */
+  .jpv-toolbar .jpv-title { display: none; }
+  .jpv-toolbar .jpv-size { flex: 1; min-width: 0; margin-right: 4px; }
+  .jpv-toolbar .jpv-size input { flex: 1; width: auto; }
+  .jpv-toolbar .jpv-size-value { display: none; }
   /* The popup becomes a sheet. The body padding above always leaves room for it, so opening
      it never changes the scroll height that reading positions are stored against. */
   .jpv-popup {
@@ -496,7 +521,8 @@ body.is-mobile .jpv-popup .jpv-pop-study button { min-height: 40px; }
 .jpv-list .jpv-word-reading { color: var(--text-accent); }
 .jpv-list .jpv-word-pos { font-size: 11px; color: var(--text-faint); }
 .jpv-list .jpv-word-mean { color: var(--text-muted); }
-.jpv-list .jpv-hidden-text {
+.jpv-list .jpv-hidden-text,
+.jpv-list .jpv-example-tr.jpv-hidden-text {
   color: transparent;
   background: var(--background-modifier-hover);
   border-radius: 4px;

@@ -1438,6 +1438,14 @@ class JpViewerModal extends Modal {
       return el;
     };
     const ui = (this.ui = { fonts: {} });
+    const size = bar.createDiv({ cls: "jpv-size" });
+    ui.size = {
+      input: size.createEl("input", {
+        attr: { type: "range", min: String(MIN_SIZE), max: String(MAX_SIZE), step: "2", "aria-label": T.fontSize, title: T.fontSize },
+      }),
+      value: size.createSpan({ cls: "jpv-size-value" }),
+    };
+    ui.size.input.addEventListener("input", () => this.setSize(Number(ui.size.input.value)));
     ui.furigana = button(T.furigana, "", () => this.changeSetting("showFurigana", !plugin.settings.showFurigana));
     ui.aa = button("Aa", T.textSettings, () => this.togglePanel(!this.panelOpen));
     button("★", T.openList, () => {
@@ -1458,16 +1466,13 @@ class JpViewerModal extends Modal {
   }
 
   buildPanel(ui) {
-    const slider = (label, range, onInput) => {
-      const row = ui.panel.createEl("label", { cls: "jpv-panel-row" });
-      row.createSpan({ text: label });
-      const value = row.createSpan({ cls: "jpv-panel-value" });
-      const input = row.createEl("input", { attr: { type: "range", ...range } });
-      input.addEventListener("input", () => onInput(Number(input.value)));
-      return { input, value };
+    const lineRow = ui.panel.createEl("label", { cls: "jpv-panel-row" });
+    lineRow.createSpan({ text: T.lineHeight });
+    ui.line = {
+      value: lineRow.createSpan({ cls: "jpv-panel-value" }),
+      input: lineRow.createEl("input", { attr: { type: "range", min: "1.4", max: "3.2", step: "0.1" } }),
     };
-    ui.size = slider(T.fontSize, { min: String(MIN_SIZE), max: String(MAX_SIZE), step: "2" }, (v) => this.setSize(v));
-    ui.line = slider(T.lineHeight, { min: "1.4", max: "3.2", step: "0.1" }, (v) => this.changeSetting("lineHeight", v));
+    ui.line.input.addEventListener("input", () => this.changeSetting("lineHeight", Number(ui.line.input.value)));
 
     const row = ui.panel.createDiv({ cls: "jpv-panel-row" });
     row.createSpan({ text: T.sFont });
@@ -1481,8 +1486,24 @@ class JpViewerModal extends Modal {
 
   changeSetting(key, value) {
     this.plugin.settings[key] = value;
-    this.applySettings();
+    this.keepPlace(() => this.applySettings());
     this.plugin.saveSettingsDebounced();
+  }
+
+  /** Runs a change that re-flows the text, then scrolls so the same line stays at the top. */
+  keepPlace(change) {
+    const { scrollEl, bodyEl } = this;
+    // No scrollEl yet while the note is still rendering
+    if (!scrollEl || !scrollEl.scrollTop) return change();
+    const edge = scrollEl.getBoundingClientRect().top;
+    const blocks = Array.from(bodyEl.querySelectorAll("p, li, tr, pre, h1, h2, h3, h4, h5, h6"));
+    const line = blocks.find((el) => el.getBoundingClientRect().bottom > edge);
+    const before = line && line.getBoundingClientRect();
+    change();
+    if (!line) return;
+    const after = line.getBoundingClientRect();
+    const offset = before.top - edge;
+    scrollEl.scrollTop += after.top - edge - (offset < 0 ? (offset * after.height) / before.height : offset);
   }
 
   setSize(v) {
@@ -1654,18 +1675,22 @@ class JpViewerModal extends Modal {
     this.activeSpan = span;
     span.addClass("jpv-active");
     this.placePopup(span);
+    if (this.isSheet()) this.uncover(span);
     this.holdEscape();
+  }
+
+  /** Only when the sheet opens: it stays open while the reader scrolls on. */
+  uncover(span) {
+    const sheetTop = window.innerHeight - this.popup.offsetHeight;
+    const covered = span.getBoundingClientRect().bottom + 2 * POPUP_GAP - sheetTop;
+    if (covered > 0) this.scrollEl.scrollTop += covered;
   }
 
   placePopup(span) {
     const el = this.popup;
     el.removeClass("jpv-hidden");
+    if (this.isSheet()) return;
     const kanji = span.getBoundingClientRect();
-    if (this.isSheet()) {
-      const covered = kanji.bottom + 2 * POPUP_GAP - (window.innerHeight - el.offsetHeight);
-      if (covered > 0) this.scrollEl.scrollTop += covered;
-      return;
-    }
     const ruby = span.closest("ruby");
     const rt = ruby && ruby.querySelector("rt");
     // A ruby can wrap onto two lines: use the furigana nearest to this kanji
@@ -1816,8 +1841,13 @@ class JpViewerModal extends Modal {
     r.createSpan({ cls: cls || "", text: value, attr: attr || {} });
   }
 
-  onClose() {
+  /** Obsidian detaches the viewer before onClose, and a detached element has no scroll position. */
+  close() {
     this.saveScroll();
+    super.close();
+  }
+
+  onClose() {
     this.releaseEscape();
     clearTimeout(this.showTimer);
     clearTimeout(this.hideTimer);

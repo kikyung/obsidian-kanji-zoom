@@ -178,6 +178,11 @@ function makeObsidian(opts) {
       return el;
     }
   }
+  class Modal extends Base {
+    close() {
+      if (this.onDetach) this.onDetach(); // Obsidian removes the element before onClose
+    }
+  }
   class Scope {
     constructor(parent) {
       this.parent = parent;
@@ -190,7 +195,7 @@ function makeObsidian(opts) {
   var mod = {
     Scope: Scope,
     Plugin: Plugin,
-    Modal: Base,
+    Modal: Modal,
     ItemView: Base,
     MarkdownView: MarkdownView,
     MarkdownRenderer: {},
@@ -215,6 +220,7 @@ function load(opts) {
   };
   var win = {
     innerWidth: opts.width || 1280,
+    innerHeight: 800,
     localStorage: {
       getItem: function (k) {
         if (opts.onStorage) opts.onStorage(k);
@@ -1573,6 +1579,7 @@ function viewerWithToolbar() {
   v.saves = 0;
   m.plugin.saveSettingsDebounced = function () { v.saves++; };
   m.bodyEl = new UiEl("jpv-body");
+  m.scrollEl = { scrollTop: 0 };
   m.buildToolbar(root);
   m.applySettings();
   v.root = root;
@@ -1585,11 +1592,12 @@ function viewerWithToolbar() {
   return v;
 }
 
-test("toolbar: title, furigana, Aa, list, close; the sliders are in the panel", function () {
+test("toolbar: title, font size, furigana, Aa, list, close; the rest is in the panel", function () {
   var v = viewerWithToolbar();
-  eq(v.bar.kids.map(function (e) { return e.text; }), ["Kanji Zoom", "후리가나", "Aa", "★", "✕"]);
+  eq(v.bar.kids.map(function (e) { return e.text; }), ["Kanji Zoom", "", "후리가나", "Aa", "★", "✕"]);
+  eq(v.bar.tagged("input")[0].attr["aria-label"], "글자 크기");
   eq(v.buttons.map(function (b) { return b.attr["aria-label"]; }), [undefined, "글자 설정", "한자장", "닫기 (Esc)"]);
-  eq([v.bar.tagged("input").length, v.panel.tagged("input").length], [0, 2]);
+  eq([v.bar.tagged("input").length, v.panel.tagged("input").length], [1, 1]);
   assert(!v.bar.contains(v.panel), "the panel must stay outside the window drag region");
   assert(v.panel.has("jpv-hidden"), "panel open at start");
 });
@@ -1602,9 +1610,9 @@ test("furigana button shows and changes the setting", function () {
     [false, "false", true, 1]);
 });
 
-test("panel controls change the text and are saved", function () {
+test("size slider and panel controls change the text and are saved", function () {
   var v = viewerWithToolbar(), m = v.modal, s = m.plugin.settings;
-  var size = v.panel.tagged("input")[0], line = v.panel.tagged("input")[1], fonts = v.panel.tagged("button");
+  var size = v.bar.tagged("input")[0], line = v.panel.tagged("input")[0], fonts = v.panel.tagged("button");
   size.value = "40"; size.on.input();
   line.value = "1.8"; line.on.input();
   eq(fonts.map(function (b) { return [b.text, b.attr["aria-pressed"]]; }), [["고딕", "true"], ["명조", "false"]]);
@@ -1613,7 +1621,7 @@ test("panel controls change the text and are saved", function () {
   eq([m.bodyEl.vars["--jpv-size"], m.bodyEl.vars["--jpv-line"], m.bodyEl.has("jpv-mincho")], ["40px", "1.8", true]);
   eq(fonts.map(function (b) { return b.attr["aria-pressed"]; }), ["false", "true"]);
   m.setSize(500); // keys, wheel and pinch go through setSize too
-  eq([size.value, v.panel.byCls("jpv-panel-value")[0].text], ["72", "72px"]);
+  eq([size.value, v.bar.byCls("jpv-size-value")[0].text], ["72", "72px"]);
 });
 
 test("Aa opens the panel and closes the popup; no popup on hover meanwhile", function () {
@@ -1688,6 +1696,62 @@ test("reading positions: newest kept, top of note forgotten, size capped", funct
   assert(m.has("n59") && !m.has("n0"), "oldest entries should go first");
   t.rememberScroll(m, "", 0.5);
   assert(!m.has(""), "untitled viewer has no key");
+});
+
+test("changing the text size keeps the line being read in place", function () {
+  var v = viewerWithToolbar(), m = v.modal, px = 30, apply = m.applySettings;
+  m.applySettings = function () { apply.call(m); px = m.plugin.settings.fontSize; };
+  // Two paragraphs, 10 and 20 lines tall; the reader is halfway through the second one.
+  var para = function (from, lines) {
+    return { getBoundingClientRect: function () {
+      var top = 44 + from * px - m.scrollEl.scrollTop;
+      return { top: top, bottom: top + lines * px, height: lines * px };
+    } };
+  };
+  m.scrollEl = { scrollTop: 600, getBoundingClientRect: function () { return { top: 44 }; } };
+  m.bodyEl.querySelectorAll = function () { return [para(0, 10), para(10, 20)]; };
+  m.setSize(60);
+  eq(m.scrollEl.scrollTop, 1200);
+  m.setSize(30);
+  eq(m.scrollEl.scrollTop, 600);
+  m.scrollEl.scrollTop = 0;
+  m.setSize(60);
+  eq(m.scrollEl.scrollTop, 0);
+});
+
+test("the text can be resized while the note is still rendering", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  m.scrollEl = undefined; // set once the note is rendered
+  m.setSize(40);
+  eq([m.bodyEl.vars["--jpv-size"], v.saves], ["40px", 1]);
+});
+
+test("the sheet brings its word into view when it opens, not when a kanji is saved later", function () {
+  var L = load({ language: "ko", width: 390 });
+  var m = new L.t.JpViewerModal({ app: {}, settings: {} }, null, "", "");
+  var bottom = 700;
+  var kanji = { dataset: { k: "参" }, addClass: function () {}, removeClass: function () {},
+    getBoundingClientRect: function () { return { top: bottom - 40, bottom: bottom }; } };
+  m.popup = { offsetHeight: 300, addClass: function () {}, removeClass: function () {} };
+  m.scrollEl = { scrollTop: 1000 };
+  m.fillPopup = m.renderStudy = function () {};
+  m.studyBox = {};
+  m.showPopup(kanji);
+  eq(m.scrollEl.scrollTop, 1216, "16px above the sheet");
+  bottom = 2500; // the reader scrolled back up
+  m.scrollEl.scrollTop = 200;
+  m.refreshStudy();
+  eq(m.scrollEl.scrollTop, 200);
+});
+
+test("the reading position is saved before Obsidian detaches the viewer", function () {
+  var L = load({ language: "en" });
+  var plugin = { app: {}, settings: Object.assign({}, L.t.DEFAULT_SETTINGS), scrollMemory: new Map() };
+  var modal = new L.t.JpViewerModal(plugin, { path: "n.md", basename: "n" }, "", "");
+  modal.scrollEl = { scrollTop: 250, scrollHeight: 1500, clientHeight: 1000 };
+  modal.onDetach = function () { modal.scrollEl = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 }; };
+  modal.close();
+  eq(plugin.scrollMemory.get("n.md"), 0.5);
 });
 
 test("viewer keys a section separately from the whole note", function () {
