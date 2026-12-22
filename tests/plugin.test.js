@@ -513,6 +513,42 @@ test("popup for a kanji outside the dictionary says so", function () {
   assert(el.texts().indexOf("Not in the kanji dictionary.") >= 0);
 });
 
+test("popup marks its Japanese as Japanese, so kanji get Japanese letterforms", function () {
+  var el = popup("ko", "参", __SAMPLES__.ko);
+  ["jpv-pop-char", "jpv-word-jp", "jpv-word-reading"].forEach(function (cls) {
+    eq(el.byCls(cls)[0].attr.lang, "ja", cls);
+  });
+  var on = el.all().filter(function (e) { return e.text === "サン、シン"; })[0];
+  eq(on.attr.lang, "ja", "on reading");
+  eq(el.byCls("jpv-pop-ko")[0].attr.lang, undefined, "Korean reading");
+});
+
+out("Viewer font");
+
+test("gothic by default and for data saved by 0.2.2; unknown values fall back to gothic", function () {
+  eq(t.DEFAULT_SETTINGS.viewerFont, "gothic");
+  eq([undefined, null, "gothic", "brush", "mincho"].map(function (v) { return t.viewerFontOf({ viewerFont: v }); }),
+    ["gothic", "gothic", "gothic", "gothic", "mincho"]);
+});
+
+test("the font applies to the text and to an open popup, both ways", function () {
+  var L = load({ language: "ko" });
+  var plugin = { app: {}, settings: Object.assign({}, L.t.DEFAULT_SETTINGS, { viewerFont: "mincho" }) };
+  var modal = new L.t.JpViewerModal(plugin, null, "", "");
+  function el() {
+    var on = {};
+    return { on: on, toggleClass: function (c, v) { on[c] = v; } };
+  }
+  modal.bodyEl = el();
+  modal.applyFont(); // no popup yet
+  modal.popup = el();
+  modal.applyFont();
+  eq([modal.bodyEl.on["jpv-mincho"], modal.popup.on["jpv-mincho"]], [true, true]);
+  plugin.settings.viewerFont = "gothic";
+  modal.applyFont();
+  eq([modal.bodyEl.on["jpv-mincho"], modal.popup.on["jpv-mincho"]], [false, false]);
+});
+
 out("Wheel zoom");
 
 function wheel(events) {

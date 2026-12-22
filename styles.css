@@ -76,14 +76,27 @@ body.mod-macos.is-hidden-frameless:not(.is-fullscreen) .jpv-toolbar { padding-le
   flex: 1;
   overflow: auto;
   min-height: 0;
+  container-type: inline-size;
 }
+
+/* Japanese fonts first, then Korean gothic for Hangul (also with Mincho) */
+.jpv-body, .jpv-popup {
+  --jpv-font: "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans JP",
+    "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+.jpv-body.jpv-mincho, .jpv-popup.jpv-mincho {
+  --jpv-font: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP",
+    "Apple SD Gothic Neo", "Malgun Gothic", serif;
+}
+.jpv-modal .jpv-body, .jpv-popup [lang="ja"] { font-family: var(--jpv-font); }
 
 .jpv-body {
   --jpv-size: 32px;
   --jpv-line: 2.2;
-  max-width: 1100px;
+  --jpv-pad: 32px;
+  max-width: 34em;
   margin: 0 auto;
-  padding: 32px 32px 120px;
+  padding: 32px var(--jpv-pad) 120px;
   font-size: var(--jpv-size);
   line-height: var(--jpv-line);
   user-select: text;
@@ -100,10 +113,17 @@ body.mod-macos.is-hidden-frameless:not(.is-fullscreen) .jpv-toolbar { padding-le
 }
 
 .jpv-body .jpv-table-wrap { overflow-x: auto; margin: 1em 0; }
+/* Tables may be wider than the text (up to 1100px with padding), never narrower */
+.jpv-body > .jpv-table-wrap, .jpv-body > div > .jpv-table-wrap {
+  --jpv-table: max(100%, min(1036px, 100cqi - 2 * var(--jpv-pad)));
+  width: var(--jpv-table);
+  margin-left: calc((100% - var(--jpv-table)) / 2);
+}
 .jpv-body table { border-collapse: collapse; width: 100%; font-size: 0.85em; }
 .jpv-body th, .jpv-body td {
   border: 1px solid var(--background-modifier-border);
   padding: 0.25em 0.5em;
+  min-width: 3em;
   vertical-align: middle;
 }
 
@@ -118,7 +138,7 @@ body.mod-macos.is-hidden-frameless:not(.is-fullscreen) .jpv-toolbar { padding-le
 .jpv-body ruby { ruby-position: over; }
 .jpv-body rt {
   font-size: 0.45em;
-  color: var(--text-accent);
+  color: var(--text-muted);
   user-select: none;
 }
 .jpv-body.jpv-hide-furigana rt { visibility: hidden; }
@@ -232,7 +252,7 @@ body.is-mobile .jpv-popup .jpv-pop-study button { min-height: 40px; }
 }
 .jpv-popup .jpv-word { margin: 4px 0; }
 .jpv-popup .jpv-word-jp { font-size: 20px; }
-.jpv-popup .jpv-word-reading { color: var(--text-accent); margin-left: 6px; }
+.jpv-popup .jpv-word-reading { color: var(--text-muted); margin-left: 6px; }
 .jpv-popup .jpv-word-pos { font-size: 12px; color: var(--text-faint); margin-left: 6px; }
 .jpv-popup .jpv-word-mean { display: block; color: var(--text-normal); }
 .jpv-popup .jpv-empty { color: var(--text-faint); font-size: 13px; }
@@ -251,7 +271,7 @@ body.is-mobile .jpv-popup .jpv-pop-study button { min-height: 40px; }
 .jpv-section-btn:hover { opacity: 1; }
 
 @media (max-width: 600px) {
-  .jpv-body { padding: 20px 16px 100px; }
+  .jpv-body { --jpv-pad: 16px; padding: 20px var(--jpv-pad) 100px; }
   .jpv-toolbar { padding: 8px 12px; gap: 8px 14px; }
 }
 

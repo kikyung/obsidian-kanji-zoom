@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS = {
   searchFolder: "", // kanji list: notes to search ("" = whole vault)
   listGroup: "status", // kanji list grouping: status | level | recent | frequent
   listLevel: "all", // kanji list filter: all | 5 … 1 (N5 … N1) | none
+  viewerFont: "gothic", // gothic | mincho
 };
 
 const MEANING_LANGS = {
@@ -80,6 +81,9 @@ const STRINGS = {
     noteWords: "Words in this note",
     sFontSize: "Default font size",
     sFontSizeDesc: `Body text size in the viewer (${MIN_SIZE}–${MAX_SIZE}px).`,
+    sFont: "Japanese font",
+    sFontDesc: "Font for Japanese in the viewer and the kanji popup. Uses the fonts on your device.",
+    fonts: { gothic: "Gothic (sans-serif)", mincho: "Mincho (serif)" },
     sFurigana: "Show furigana",
     sFuriganaDesc: "Show readings written as 参加(さんか) above the kanji.",
     sSection: "Section buttons",
@@ -172,6 +176,9 @@ const STRINGS = {
     noteWords: "이 노트의 단어",
     sFontSize: "기본 글자 크기",
     sFontSizeDesc: `뷰어 본문 글자 크기 (${MIN_SIZE}–${MAX_SIZE}px)`,
+    sFont: "일본어 글꼴",
+    sFontDesc: "뷰어와 한자 팝업의 일본어 글꼴. 기기에 있는 글꼴을 사용",
+    fonts: { gothic: "고딕", mincho: "명조" },
     sFurigana: "후리가나 표시",
     sFuriganaDesc: "参加(さんか) 형식의 읽기를 한자 위 작은 글씨로 표시",
     sSection: "섹션 제목 옆 버튼",
@@ -274,6 +281,10 @@ function meaningsOf(info, lang) {
     return { lang, list: info["m_" + lang] };
   }
   return { lang: "en", list: info.m || [] };
+}
+
+function viewerFontOf(settings) {
+  return settings.viewerFont === "mincho" ? "mincho" : "gothic";
 }
 
 function showKoreanOf(settings) {
@@ -1091,6 +1102,7 @@ function appendKanjiText(parent, text) {
     if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
     const span = document.createElement("span");
     span.className = "jpv-kanji";
+    span.lang = "ja";
     span.dataset.k = m[0];
     span.textContent = m[0];
     parent.appendChild(span);
@@ -1130,6 +1142,7 @@ function transformTextNode(node, inRuby) {
     }
     const ruby = document.createElement("ruby");
     ruby.dataset.word = seg.base;
+    ruby.lang = "ja";
     appendKanjiText(ruby, seg.base);
     const rp1 = document.createElement("rp");
     rp1.textContent = "(";
@@ -1200,6 +1213,8 @@ function scrollRatioOf(el) {
   return room > 0 ? Math.min(1, Math.max(0, el.scrollTop / room)) : 0;
 }
 
+const JA = { lang: "ja" };
+
 class JpViewerModal extends Modal {
   /** section: the heading line when only one section is shown (keeps its own reading position) */
   constructor(plugin, file, markdown, fullMarkdown, section) {
@@ -1264,6 +1279,7 @@ class JpViewerModal extends Modal {
       slider.value = String(s.fontSize);
     };
     const applyLine = () => body.style.setProperty("--jpv-line", String(s.lineHeight));
+    this.applyFont();
     const applyFuri = () => body.toggleClass("jpv-hide-furigana", !s.showFurigana);
     applySize();
     applyLine();
@@ -1350,6 +1366,11 @@ class JpViewerModal extends Modal {
     scroll.addEventListener("scroll", () => this.hidePopup(), { passive: true });
   }
 
+  applyFont() {
+    const mincho = viewerFontOf(this.plugin.settings) === "mincho";
+    for (const el of [this.bodyEl, this.popup]) if (el) el.toggleClass("jpv-mincho", mincho);
+  }
+
   /* ---------- reading position ---------- */
 
   restoreScroll() {
@@ -1396,6 +1417,7 @@ class JpViewerModal extends Modal {
     el.addEventListener("mouseenter", () => this.cancelHide());
     el.addEventListener("mouseleave", () => this.scheduleHide());
     this.popup = el;
+    this.applyFont();
     return el;
   }
 
@@ -1461,7 +1483,7 @@ class JpViewerModal extends Modal {
     let headlineShown = false;
 
     const head = el.createDiv({ cls: "jpv-pop-head" });
-    head.createDiv({ cls: "jpv-pop-char", text: k });
+    head.createDiv({ cls: "jpv-pop-char", text: k, attr: JA });
     const meta = head.createDiv({ cls: "jpv-pop-meta" });
     if (info && showKoreanOf(s) && info.ko && info.ko.length) {
       meta.createDiv({ cls: "jpv-pop-ko", text: `${info.ko.join(", ")}  (${T.koReading})` });
@@ -1490,8 +1512,8 @@ class JpViewerModal extends Modal {
     }
 
     if (info) {
-      if (info.on && info.on.length) this.row(el, T.on, info.on.join("、"));
-      if (info.kun && info.kun.length) this.row(el, T.kun, info.kun.join("、"));
+      if (info.on && info.on.length) this.row(el, T.on, info.on.join("、"), "", JA);
+      if (info.kun && info.kun.length) this.row(el, T.kun, info.kun.join("、"), "", JA);
       // Skip the full list when the headline already shows every meaning
       const headlineCoversAll = headlineShown && mean.list.length <= HEADLINE_MEANINGS;
       if (showMeanings && mean.list.length && !headlineCoversAll) {
@@ -1518,8 +1540,8 @@ class JpViewerModal extends Modal {
       sec.createDiv({ cls: "jpv-pop-section-title", text: T.noteWords });
       for (const w of words) {
         const row = sec.createDiv({ cls: "jpv-word" });
-        row.createSpan({ cls: "jpv-word-jp", text: w.word });
-        if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading });
+        row.createSpan({ cls: "jpv-word-jp", text: w.word, attr: JA });
+        if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading, attr: JA });
         if (w.pos) row.createSpan({ cls: "jpv-word-pos", text: w.pos });
         if (w.meaning) row.createSpan({ cls: "jpv-word-mean", text: w.meaning });
       }
@@ -1560,10 +1582,10 @@ class JpViewerModal extends Modal {
     if (this.activeSpan && this.popup) this.placePopup(this.activeSpan);
   }
 
-  row(el, label, value, cls) {
+  row(el, label, value, cls, attr) {
     const r = el.createDiv({ cls: "jpv-pop-row" });
     r.createSpan({ cls: "jpv-pop-label", text: label });
-    r.createSpan({ cls: cls || "", text: value });
+    r.createSpan({ cls: cls || "", text: value, attr: attr || {} });
   }
 
   onClose() {
@@ -2252,6 +2274,17 @@ class JpViewerSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName(T.sFont)
+      .setDesc(T.sFontDesc)
+      .addDropdown((d) => {
+        for (const [id, label] of Object.entries(T.fonts)) d.addOption(id, label);
+        d.setValue(viewerFontOf(s)).onChange((v) => {
+          s.viewerFont = v;
+          save();
+        });
+      });
+
+    new Setting(containerEl)
       .setName(T.sFurigana)
       .setDesc(T.sFuriganaDesc)
       .addToggle((t) =>
@@ -2366,6 +2399,7 @@ module.exports.__test = {
   meaningsOf,
   meaningLangOf,
   showKoreanOf,
+  viewerFontOf,
   STRINGS,
   DEFAULT_SETTINGS,
   EMBEDDED_KANJI,
