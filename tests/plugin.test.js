@@ -1516,8 +1516,8 @@ test("example sentences remember the line they came from", function () {
   eq(t.extractSentences(md, "料", 5).map(function (s) { return s.line; }), [4, 10]);
 });
 
-function viewerWithKeymap() {
-  var L = load({ language: "en" });
+function viewerWithKeymap(language) {
+  var L = load({ language: language || "en" });
   var stack = [];
   var keymap = {
     pushScope: function (sc) { stack.push(sc); },
@@ -1541,6 +1541,128 @@ test("Esc with the popup open closes only the popup", function () {
   assert(esc, "Escape not registered");
   eq(esc.func(), false, "Esc must be consumed");
   eq(v.stack().length, 0, "scope popped once the popup is hidden");
+});
+
+/** PopEl plus what the toolbar and the text panel use */
+function UiEl(cls, text) { PopEl.call(this, cls, text); this.attr = {}; this.vars = {}; this.on = {}; var v = this.vars; this.style = { setProperty: function (k, x) { v[k] = x; } }; }
+UiEl.prototype = Object.create(PopEl.prototype);
+UiEl.prototype._make = function (o) {
+  var c = new UiEl(o && o.cls, o && o.text);
+  c.attr = Object.assign({}, o && o.attr);
+  this.kids.push(c);
+  return c;
+};
+UiEl.prototype.createDiv = UiEl.prototype.createSpan = UiEl.prototype._make;
+UiEl.prototype.createEl = function (tag, o) { var c = this._make(o); c.tag = tag; return c; };
+UiEl.prototype.addEventListener = function (type, f) { this.on[type] = f; };
+UiEl.prototype.setAttribute = function (k, v) { this.attr[k] = v; };
+UiEl.prototype.setText = function (x) { this.text = x; };
+UiEl.prototype.has = function (c) { return this.cls.split(" ").indexOf(c) >= 0; };
+UiEl.prototype.toggleClass = function (c, on) {
+  this.cls = this.cls.split(" ").filter(function (x) { return x && x !== c; }).concat(on ? [c] : []).join(" ");
+};
+UiEl.prototype.addClass = function (c) { this.toggleClass(c, true); };
+UiEl.prototype.removeClass = function (c) { this.toggleClass(c, false); };
+UiEl.prototype.contains = function (x) { return this.all().indexOf(x) >= 0; };
+UiEl.prototype.focus = function () { this.focused = true; };
+UiEl.prototype.tagged = function (tag) { return this.all().filter(function (e) { return e.tag === tag; }); };
+
+function viewerWithToolbar() {
+  var v = viewerWithKeymap("ko");
+  var m = v.modal, root = new UiEl("modal-content");
+  v.saves = 0;
+  m.plugin.saveSettingsDebounced = function () { v.saves++; };
+  m.bodyEl = new UiEl("jpv-body");
+  m.buildToolbar(root);
+  m.applySettings();
+  v.root = root;
+  v.bar = root.byCls("jpv-toolbar")[0];
+  v.panel = root.byCls("jpv-panel")[0];
+  v.buttons = v.bar.tagged("button");
+  v.furigana = v.buttons[0];
+  v.aa = v.buttons[1];
+  v.esc = function () { return v.stack()[0].keys.filter(function (k) { return k.key === "Escape"; })[0].func(); };
+  return v;
+}
+
+test("toolbar: title, furigana, Aa, list, close; the sliders are in the panel", function () {
+  var v = viewerWithToolbar();
+  eq(v.bar.kids.map(function (e) { return e.text; }), ["Kanji Zoom", "후리가나", "Aa", "★", "✕"]);
+  eq(v.buttons.map(function (b) { return b.attr["aria-label"]; }), [undefined, "글자 설정", "한자장", "닫기 (Esc)"]);
+  eq([v.bar.tagged("input").length, v.panel.tagged("input").length], [0, 2]);
+  assert(!v.bar.contains(v.panel), "the panel must stay outside the window drag region");
+  assert(v.panel.has("jpv-hidden"), "panel open at start");
+});
+
+test("furigana button shows and changes the setting", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  eq([v.furigana.attr["aria-pressed"], m.bodyEl.has("jpv-hide-furigana")], ["true", false]);
+  v.furigana.on.click();
+  eq([m.plugin.settings.showFurigana, v.furigana.attr["aria-pressed"], m.bodyEl.has("jpv-hide-furigana"), v.saves],
+    [false, "false", true, 1]);
+});
+
+test("panel controls change the text and are saved", function () {
+  var v = viewerWithToolbar(), m = v.modal, s = m.plugin.settings;
+  var size = v.panel.tagged("input")[0], line = v.panel.tagged("input")[1], fonts = v.panel.tagged("button");
+  size.value = "40"; size.on.input();
+  line.value = "1.8"; line.on.input();
+  eq(fonts.map(function (b) { return [b.text, b.attr["aria-pressed"]]; }), [["고딕", "true"], ["명조", "false"]]);
+  fonts[1].on.click();
+  eq([s.fontSize, s.lineHeight, s.viewerFont, v.saves], [40, 1.8, "mincho", 3]);
+  eq([m.bodyEl.vars["--jpv-size"], m.bodyEl.vars["--jpv-line"], m.bodyEl.has("jpv-mincho")], ["40px", "1.8", true]);
+  eq(fonts.map(function (b) { return b.attr["aria-pressed"]; }), ["false", "true"]);
+  m.setSize(500); // keys, wheel and pinch go through setSize too
+  eq([size.value, v.panel.byCls("jpv-panel-value")[0].text], ["72", "72px"]);
+});
+
+test("Aa opens the panel and closes the popup; no popup on hover meanwhile", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  var kanji = { removeClass: function () {}, closest: function () { return kanji; } };
+  m.popup = new UiEl("jpv-popup");
+  m.activeSpan = kanji;
+  m.holdEscape();
+  v.aa.on.click();
+  eq([v.panel.has("jpv-hidden"), v.aa.attr["aria-expanded"], m.popup.has("jpv-hidden"), v.stack().length], [false, "true", true, 1]);
+  m.showTimer = null;
+  m.onOver(kanji);
+  eq(m.showTimer, null, "hover started a popup");
+  v.aa.on.click();
+  eq([v.panel.has("jpv-hidden"), v.aa.attr["aria-expanded"], v.stack().length], [true, "false", 0]);
+});
+
+test("Esc with the panel open closes only the panel, also after scrolling", function () {
+  var v = viewerWithToolbar();
+  v.aa.on.click();
+  v.modal.onScroll();
+  eq(v.stack().length, 1, "Esc would close the viewer");
+  eq(v.esc(), false);
+  eq([v.panel.has("jpv-hidden"), v.stack().length, v.aa.focused], [true, 0, true]);
+});
+
+test("a press outside the panel closes it, one inside does not", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  v.aa.on.click();
+  m.onPress(v.panel.tagged("input")[0]);
+  m.onPress(v.aa); // its own click handler decides
+  eq(v.panel.has("jpv-hidden"), false);
+  m.onPress(m.bodyEl);
+  eq(v.panel.has("jpv-hidden"), true);
+});
+
+test("tapping a kanji with the panel open swaps the panel for the popup, Esc still held", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  m.popup = new UiEl("jpv-popup jpv-hidden");
+  m.fillPopup = function () {};
+  m.placePopup = function () { m.popup.removeClass("jpv-hidden"); };
+  v.aa.on.click();
+  var kanji = new UiEl("jpv-kanji");
+  kanji.dataset = { k: "参" };
+  m.showPopup(kanji);
+  m.onPress(kanji);
+  eq([v.panel.has("jpv-hidden"), m.popup.has("jpv-hidden"), v.stack().length], [true, false, 1]);
+  v.esc();
+  eq([m.popup.has("jpv-hidden"), v.stack().length], [true, 0]);
 });
 
 test("closing the viewer releases the popup scope", function () {

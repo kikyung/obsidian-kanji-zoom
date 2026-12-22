@@ -27,16 +27,16 @@ In Obsidian, go to **Settings → Community plugins → Browse**, search for **K
 ## Read a note
 
 1. Click the magnifier in the top-right corner of a note to open the viewer. You can also use the ribbon magnifier or the **Kanji Zoom: Open current note** command. In Reading view, the magnifier next to an H1–H3 heading opens just that section.
-2. Drag the **Font size** slider to resize the text. The viewer remembers your font size, line spacing, and furigana setting.
+2. Select **Aa** in the toolbar to change the font size, line height, and Japanese font (Gothic or Mincho). **Furigana** next to it shows or hides the readings. The viewer remembers these settings.
 3. Turn on **Furigana** to show readings such as `参加(さんか)` or `参加（さんか）` above the kanji.
 4. Hover over a kanji, or tap it on mobile, to open its popup.
 
-On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the kanji popup, and again to close the viewer. Drag the toolbar to move the window. When you open the same note again during a session, the viewer returns to where you stopped reading.
+On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the kanji popup or the **Aa** panel, and again to close the viewer. Drag the toolbar to move the window. When you open the same note again during a session, the viewer returns to where you stopped reading.
 
 ## Build your kanji list
 
 1. In the kanji popup, select **☆ Add** to save the kanji. Then pick **New**, **Learning**, or **Known** to track your progress.
-2. Select **★ Kanji list** in the viewer toolbar, or run **Kanji Zoom: Open kanji list**, to open the list in a tab.
+2. Select **★** in the viewer toolbar, or run **Kanji Zoom: Open kanji list**, to open the list in a tab.
 3. Cards are grouped by status. You can also group them by JLPT level (N5 to N1), most recently added or most seen, and show only one level. The number on a card is how many notes the kanji appears in.
 4. Select a card to see:
    - the words that use the kanji in your notes, with readings and meanings, filterable by part of speech;

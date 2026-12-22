@@ -65,6 +65,7 @@ const STRINGS = {
     viewer: "Kanji Zoom",
     fontSize: "Font size",
     lineHeight: "Line height",
+    textSettings: "Text settings",
     furigana: "Furigana",
     close: "Close (Esc)",
     koReading: "Korean",
@@ -162,6 +163,7 @@ const STRINGS = {
     viewer: "Kanji Zoom",
     fontSize: "글자 크기",
     lineHeight: "줄 간격",
+    textSettings: "글자 설정",
     furigana: "후리가나",
     close: "닫기 (Esc)",
     koReading: "한국 한자음",
@@ -1355,70 +1357,12 @@ class JpViewerModal extends Modal {
     this.contentEl.empty();
     this.component.load();
 
-    // --- toolbar ---
-    const bar = this.contentEl.createDiv({ cls: "jpv-toolbar" });
-    bar.createDiv({ cls: "jpv-title", text: this.file ? this.file.basename : T.viewer });
-
-    const sizeLabel = bar.createEl("label", { text: T.fontSize });
-    const slider = sizeLabel.createEl("input", {
-      attr: { type: "range", min: String(MIN_SIZE), max: String(MAX_SIZE), step: "2" },
-    });
-    slider.value = String(s.fontSize);
-    const sizeVal = sizeLabel.createSpan({ cls: "jpv-size-value" });
-
-    const lineLabel = bar.createEl("label", { text: T.lineHeight });
-    const lineSlider = lineLabel.createEl("input", {
-      attr: { type: "range", min: "1.4", max: "3.2", step: "0.1" },
-    });
-    lineSlider.value = String(s.lineHeight);
-
-    const furiLabel = bar.createEl("label", { text: T.furigana });
-    const furiToggle = furiLabel.createEl("input", { attr: { type: "checkbox" } });
-    furiToggle.checked = s.showFurigana;
-
-    const listBtn = bar.createEl("button", { text: "★ " + T.openList });
-    listBtn.addEventListener("click", () => {
-      this.close();
-      plugin.openKanjiList();
-    });
-
-    const closeBtn = bar.createEl("button", { text: T.close });
-    closeBtn.addEventListener("click", () => this.close());
-
-    // --- body ---
-    const scroll = this.contentEl.createDiv({ cls: "jpv-scroll" });
+    const main = this.buildToolbar(this.contentEl);
+    const scroll = main.createDiv({ cls: "jpv-scroll", attr: { tabindex: "-1" } });
     const body = scroll.createDiv({ cls: "jpv-body markdown-rendered" });
     this.bodyEl = body;
-
-    const applySize = () => {
-      body.style.setProperty("--jpv-size", `${s.fontSize}px`);
-      sizeVal.setText(`${s.fontSize}px`);
-      slider.value = String(s.fontSize);
-    };
-    const applyLine = () => body.style.setProperty("--jpv-line", String(s.lineHeight));
-    this.applyFont();
-    const applyFuri = () => body.toggleClass("jpv-hide-furigana", !s.showFurigana);
-    applySize();
-    applyLine();
-    applyFuri();
-
-    this.setSize = (v) => {
-      s.fontSize = Math.max(MIN_SIZE, Math.min(MAX_SIZE, v));
-      applySize();
-      plugin.saveSettingsDebounced();
-    };
-
-    slider.addEventListener("input", () => this.setSize(Number(slider.value)));
-    lineSlider.addEventListener("input", () => {
-      s.lineHeight = Number(lineSlider.value);
-      applyLine();
-      plugin.saveSettingsDebounced();
-    });
-    furiToggle.addEventListener("change", () => {
-      s.showFurigana = furiToggle.checked;
-      applyFuri();
-      plugin.saveSettingsDebounced();
-    });
+    this.applySettings();
+    this.contentEl.addEventListener("click", (e) => this.onPress(e.target));
 
     // Keyboard + / -
     this.scope.register([], "=", () => (this.setSize(s.fontSize + 2), false));
@@ -1452,6 +1396,8 @@ class JpViewerModal extends Modal {
     }
     enhanceRendered(body);
     this.scrollEl = scroll;
+    // Arrow keys and Space scroll the note instead of acting on a toolbar button
+    scroll.focus({ preventScroll: true });
     this.restoreScroll();
 
     plugin.loadKanjiData();
@@ -1475,6 +1421,107 @@ class JpViewerModal extends Modal {
     });
   }
 
+  /* ---------- toolbar and text panel ---------- */
+
+  /** One-line toolbar, then the area below it, which holds the text panel. Returns that area. */
+  buildToolbar(root) {
+    const { plugin } = this;
+    const bar = root.createDiv({ cls: "jpv-toolbar" });
+    bar.createDiv({ cls: "jpv-title", text: this.file ? this.file.basename : T.viewer });
+    const button = (text, label, onClick) => {
+      const el = bar.createEl("button", { text, attr: { type: "button" } });
+      if (label) {
+        el.setAttribute("aria-label", label);
+        el.setAttribute("title", label);
+      }
+      el.addEventListener("click", onClick);
+      return el;
+    };
+    const ui = (this.ui = { fonts: {} });
+    ui.furigana = button(T.furigana, "", () => this.changeSetting("showFurigana", !plugin.settings.showFurigana));
+    ui.aa = button("Aa", T.textSettings, () => this.togglePanel(!this.panelOpen));
+    button("★", T.openList, () => {
+      this.close();
+      plugin.openKanjiList();
+    });
+    button("✕", T.close, () => this.close());
+
+    const main = root.createDiv({ cls: "jpv-main" });
+    // Outside the toolbar, which is the window drag region
+    ui.panel = main.createDiv({
+      cls: "jpv-panel jpv-hidden",
+      attr: { role: "group", "aria-label": T.textSettings },
+    });
+    this.buildPanel(ui);
+    this.togglePanel(false);
+    return main;
+  }
+
+  buildPanel(ui) {
+    const slider = (label, range, onInput) => {
+      const row = ui.panel.createEl("label", { cls: "jpv-panel-row" });
+      row.createSpan({ text: label });
+      const value = row.createSpan({ cls: "jpv-panel-value" });
+      const input = row.createEl("input", { attr: { type: "range", ...range } });
+      input.addEventListener("input", () => onInput(Number(input.value)));
+      return { input, value };
+    };
+    ui.size = slider(T.fontSize, { min: String(MIN_SIZE), max: String(MAX_SIZE), step: "2" }, (v) => this.setSize(v));
+    ui.line = slider(T.lineHeight, { min: "1.4", max: "3.2", step: "0.1" }, (v) => this.changeSetting("lineHeight", v));
+
+    const row = ui.panel.createDiv({ cls: "jpv-panel-row" });
+    row.createSpan({ text: T.sFont });
+    const group = row.createDiv({ cls: "jpv-panel-fonts", attr: { role: "group", "aria-label": T.sFont } });
+    for (const [id, label] of Object.entries(T.fonts)) {
+      const el = group.createEl("button", { text: label, attr: { type: "button" } });
+      el.addEventListener("click", () => this.changeSetting("viewerFont", id));
+      ui.fonts[id] = el;
+    }
+  }
+
+  changeSetting(key, value) {
+    this.plugin.settings[key] = value;
+    this.applySettings();
+    this.plugin.saveSettingsDebounced();
+  }
+
+  setSize(v) {
+    this.changeSetting("fontSize", Math.max(MIN_SIZE, Math.min(MAX_SIZE, v)));
+  }
+
+  /** Put the settings on the text and on the controls. */
+  applySettings() {
+    const { bodyEl: body, ui } = this;
+    const s = this.plugin.settings;
+    const size = `${s.fontSize}px`;
+    body.style.setProperty("--jpv-size", size);
+    body.style.setProperty("--jpv-line", String(s.lineHeight));
+    body.toggleClass("jpv-hide-furigana", !s.showFurigana);
+    this.applyFont();
+
+    ui.furigana.setAttribute("aria-pressed", String(!!s.showFurigana));
+    ui.size.input.value = String(s.fontSize);
+    ui.size.value.setText(size);
+    ui.line.input.value = String(s.lineHeight);
+    ui.line.value.setText(Number(s.lineHeight).toFixed(1));
+    const font = viewerFontOf(s);
+    for (const id of Object.keys(ui.fonts)) ui.fonts[id].setAttribute("aria-pressed", String(id === font));
+  }
+
+  togglePanel(open) {
+    if (open) this.hidePopup();
+    this.panelOpen = open;
+    this.ui.panel.toggleClass("jpv-hidden", !open);
+    this.ui.aa.setAttribute("aria-expanded", String(open));
+    if (open) this.holdEscape();
+    else this.releaseEscape();
+  }
+
+  /** A press anywhere else closes the panel; the Aa button has its own handler. */
+  onPress(target) {
+    if (this.panelOpen && !this.ui.panel.contains(target) && !this.ui.aa.contains(target)) this.togglePanel(false);
+  }
+
   /* ---------- pointer ---------- */
 
   /** Narrow screens show the popup as a sheet at the bottom: opened by tap, kept while scrolling. */
@@ -1483,7 +1530,7 @@ class JpViewerModal extends Modal {
   }
 
   onOver(target) {
-    if (this.isSheet()) return;
+    if (this.isSheet() || this.panelOpen) return;
     const span = target.closest(".jpv-kanji");
     if (span) {
       this.cancelHide();
@@ -1542,21 +1589,30 @@ class JpViewerModal extends Modal {
   /* ---------- popup ---------- */
 
   /**
-   * While the popup is open, Esc closes the popup instead of the whole viewer:
+   * While the popup or the text panel is open, Esc closes that instead of the whole viewer:
    * a child scope on top of the modal's scope takes Esc and passes other keys on.
    */
   holdEscape() {
     const keymap = this.app && this.app.keymap;
-    if (this.popupScope || !keymap || !Scope) return;
-    this.popupScope = new Scope(this.scope);
-    this.popupScope.register([], "Escape", () => (this.hidePopup(), false));
-    keymap.pushScope(this.popupScope);
+    if (this.escapeScope || !keymap || !Scope) return;
+    this.escapeScope = new Scope(this.scope);
+    this.escapeScope.register([], "Escape", () => (this.closeTop(), false));
+    keymap.pushScope(this.escapeScope);
+  }
+
+  closeTop() {
+    if (!this.panelOpen) {
+      this.hidePopup();
+      return;
+    }
+    this.togglePanel(false);
+    this.ui.aa.focus();
   }
 
   releaseEscape() {
-    if (!this.popupScope) return;
-    this.app.keymap.popScope(this.popupScope);
-    this.popupScope = null;
+    if (!this.escapeScope) return;
+    this.app.keymap.popScope(this.escapeScope);
+    this.escapeScope = null;
   }
 
   ensurePopup() {
@@ -1584,12 +1640,13 @@ class JpViewerModal extends Modal {
     if (this.popup) this.popup.addClass("jpv-hidden");
     if (this.activeSpan) this.activeSpan.removeClass("jpv-active");
     this.activeSpan = null;
-    this.releaseEscape();
+    if (!this.panelOpen) this.releaseEscape();
   }
 
   showPopup(span) {
     const k = span.dataset.k;
     if (!k) return;
+    if (this.panelOpen) this.togglePanel(false);
     const el = this.ensurePopup();
     this.fillPopup(el, k, span);
 

@@ -64,7 +64,7 @@ Kanji Zoom(v0.2.2)의 목적은 작은 한자를 크게, 편하게 읽는 것이
 - 높이 44px 한 줄: 노트 제목, 후리가나 켜기/끄기, `Aa`, `★`(한자장), `✕`(닫기). 제목은 말줄임하고 폭 320px에서도 줄이 바뀌지 않는다. 아이콘 버튼에는 `aria-label`을, 후리가나 버튼에는 `aria-pressed`를 단다.
 - `Aa`를 누르면 글자 크기, 줄 간격, 글꼴이 든 패널이 열린다. 확대·축소 키, 휠, 핀치는 지금처럼 바로 동작한다.
 - `Esc`는 팝업, 패널, 뷰어 순서로 닫는다. 패널 밖을 눌러도 패널이 닫힌다. 패널을 열면 팝업은 닫히고, 패널이 열려 있는 동안에는 커서를 올려도 팝업을 띄우지 않는다. `Esc`용 `Scope`는 지금의 `holdEscape` 하나를 팝업과 패널이 함께 쓴다.
-- 빈 곳을 끌면 창이 움직이는 기능과 macOS 신호등 여백 84px은 유지한다. 새 버튼과 패널은 `no-drag`로 두고, 패널은 상단 줄 바깥에 만든다. 휴대폰에서는 상단 줄에 `env(safe-area-inset-top)`만큼 여백을 더한다.
+- 빈 곳을 끌면 창이 움직이는 기능과 macOS 신호등 여백 84px은 유지한다. 새 버튼과 패널은 `no-drag`로 두고, 패널은 상단 줄 바깥에 만든다. 뷰어를 열면 본문에 포커스를 두어 `Space`와 화살표 키가 버튼 대신 스크롤로 동작하게 한다. 휴대폰에서는 상단 줄에 `env(safe-area-inset-top)`만큼 여백을 더한다.
 - 설정 탭에 글꼴 선택을 추가한다.
 
 ### 3. 팝업
@@ -255,7 +255,7 @@ Critical gaps: 0
   - Surfaced by: F2, F3, F5, F7, F8
   - Files: `src/main.js`, `styles.css`, `tests/plugin.test.js`
   - Verify: `python3 tools/check.py`, 위 화면 흐름 1~3
-- [ ] **T4 (P1, human: ~4h / CC: ~15min)** — 상단 줄 — 한 줄과 Aa 패널, `Esc` 순서
+- [x] **T4 (P1, human: ~4h / CC: ~15min)** — 상단 줄 — 한 줄과 Aa 패널, `Esc` 순서
   - Surfaced by: F4, F5
   - Files: `src/main.js`, `styles.css`, `tests/plugin.test.js`
   - Verify: `python3 tools/check.py`, 폭 320px
