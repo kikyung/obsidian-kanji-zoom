@@ -1,14 +1,16 @@
 # Kanji Zoom
 
+![A magnifying glass over a printed Japanese study note; inside the lens the kanji and its furigana are large and clear](docs/hero.jpg)
+
 Read Japanese study notes in Obsidian with larger text, furigana, and offline kanji lookups. Save the kanji you want to learn, and review them with words and example sentences taken from your own notes.
 
-![Kanji Zoom demo: open the zoom view, hover a kanji, save it to your kanji list, and review words and example sentences from your notes](docs/kanji-zoom-demo.gif)
+![Kanji Zoom demo: open the zoom view, drag the slider to resize the text, hover a kanji, save it to your kanji list, and review words and example sentences from your notes](docs/kanji-zoom-demo.gif)
 
 ## Features
 
-- **Zoom viewer**: open any note full screen with text from 18 to 72 px.
+- **Zoom viewer**: open any note full screen and drag a slider to set the text from 18 to 72 px. The line you are reading stays in place.
 - **Furigana**: readings written as `参加(さんか)` appear above the kanji.
-- **Kanji popup**: hover or tap a kanji to see its readings, meanings, and the words from your note that use it. Works offline.
+- **Kanji popup**: hover or tap a kanji to see the word's reading and the meaning you wrote in your note, then the kanji's own readings and meanings. Works offline.
 - **Kanji list**: save kanji with one click, track each one as *New*, *Learning*, or *Known*, and see the words and example sentences your notes already contain.
 
 ## Install
@@ -27,9 +29,11 @@ In Obsidian, go to **Settings → Community plugins → Browse**, search for **K
 ## Read a note
 
 1. Click the magnifier in the top-right corner of a note to open the viewer. You can also use the ribbon magnifier or the **Kanji Zoom: Open current note** command. In Reading view, the magnifier next to an H1–H3 heading opens just that section.
-2. Select **Aa** in the toolbar to change the font size, line height, and Japanese font (Gothic or Mincho). **Furigana** next to it shows or hides the readings. The viewer remembers these settings.
+2. Drag the slider in the toolbar to resize the text. Select **Aa** to change the line height and the Japanese font (Gothic or Mincho). The viewer remembers these settings.
 3. Turn on **Furigana** to show readings such as `参加(さんか)` or `参加（さんか）` above the kanji.
-4. Hover over a kanji, or tap it on mobile, to open its popup.
+4. Hover over a kanji, or tap it on mobile, to open its popup. It opens above the word so the next line stays visible. On a phone it opens at the bottom of the screen.
+
+![Kanji popup for 交渉 with its reading, the meaning from the note, and the kanji's readings, level, and status buttons](docs/popup2.png)
 
 On desktop, press `+` or `-` to resize text, or hold `Cmd` / `Ctrl` while scrolling. Trackpad pinch also works. Press `Esc` to close the kanji popup or the **Aa** panel, and again to close the viewer. Drag the toolbar to move the window. When you open the same note again during a session, the viewer returns to where you stopped reading.
 
