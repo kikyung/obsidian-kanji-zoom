@@ -214,13 +214,14 @@ function load(opts) {
     return ob.mod;
   };
   var win = {
+    innerWidth: opts.width || 1280,
     localStorage: {
       getItem: function (k) {
         if (opts.onStorage) opts.onStorage(k);
         return null;
       },
     },
-    setTimeout: function () { return 1; },
+    setTimeout: function (f) { if (opts.onTimer) opts.onTimer(f); return 1; },
     clearTimeout: function () {},
     open: function () {},
   };
@@ -521,6 +522,239 @@ test("popup marks its Japanese as Japanese, so kanji get Japanese letterforms", 
   var on = el.all().filter(function (e) { return e.text === "サン、シン"; })[0];
   eq(on.attr.lang, "ja", "on reading");
   eq(el.byCls("jpv-pop-ko")[0].attr.lang, undefined, "Korean reading");
+});
+
+out("The word being read");
+
+/** Rendered-note stand-in: dom("p", "を", ruby("問", "と"), "わず") */
+function dom(name) {
+  var n = { nodeType: 1, nodeName: name.toUpperCase(), childNodes: [], parentElement: null };
+  Object.defineProperty(n, "textContent", {
+    get: function () { return n.childNodes.map(function (c) { return c.nodeType === 3 ? c.nodeValue : c.textContent; }).join(""); },
+  });
+  n.closest = function (sel) {
+    var names = sel.toUpperCase().split(/,\s*/);
+    for (var e = n; e; e = e.parentElement) if (names.indexOf(e.nodeName) >= 0) return e;
+    return null;
+  };
+  Array.prototype.slice.call(arguments, 1).forEach(function (c) {
+    if (typeof c === "string") c = { nodeType: 3, nodeName: "#text", nodeValue: c };
+    else c.parentElement = n;
+    n.childNodes.push(c);
+  });
+  return n;
+}
+/** The structure transformTextNode builds */
+function ruby(base, rt) {
+  return dom("ruby", dom("span", base), dom("rp", "("), dom("rt", rt), dom("rp", ")"));
+}
+function wordAt(md, target) {
+  var w = t.wordAt(t.buildNoteDictionary(md).entries, target);
+  return [w.word, w.reading, w.meaning || ""];
+}
+var VOCAB = "| 단어 | 읽기 | 뜻 |\n|---|---|---|\n";
+
+test("the longest note word around the tapped kanji wins, okurigana included", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, "みは", ruby("今日", "きょう"), "までです。");
+  eq(wordAt(VOCAB + "| 申込み | もうしこみ | 신청 |\n| 申込 | もうしこ | 짧은 것 |", r), ["申込み", "もうしこみ", "신청"]);
+  var q = ruby("問", "と");
+  dom("li", ruby("年齢", "ねんれい"), "を", q, "わず、");
+  eq(wordAt("## 문법: ～を問(と)わず — ~을 따지지 않고", q), ["を問わず", "をとわず", "~을 따지지 않고"]);
+});
+
+test("a word written the same but read differently does not lend its meaning", function () {
+  var r = ruby("辛", "から");
+  dom("p", r, "い料理");
+  var md = VOCAB + "| 辛い | つらい | 괴롭다 |";
+  eq(wordAt(md, r), ["辛", "から", ""]);
+  eq(wordAt(md + "\n| 辛い | からい | 맵다 |", r), ["辛い", "からい", "맵다"]);
+});
+
+test("readings that are missing or not kana are matched by spelling, shown as in the text", function () {
+  var r = ruby("参加", "さんか");
+  dom("td", r, "します");
+  ["sanka", "さんか / サンカ", ""].forEach(function (reading) {
+    eq(wordAt(VOCAB + "| 参加 | " + reading + " | 참가 |", r), ["参加", "さんか", "참가"], reading);
+  });
+});
+
+test("a kanji whose reading is unknown blocks a match by reading", function () {
+  var r = ruby("参加", "さんか");
+  dom("p", r, "者");
+  eq(wordAt(VOCAB + "| 参加者 | さんかしゃ | 참가자 |", r), ["参加", "さんか", ""]);
+});
+
+test("the match must cover the tapped word, not another place in the block", function () {
+  var second = ruby("加", "か");
+  dom("p", ruby("参加", "さんか"), "と", second);
+  eq(wordAt(VOCAB + "| 参加 | さんか | 참가 |", second), ["加", "か", ""]);
+});
+
+test("words do not join across line breaks or list items", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, dom("br"), "み");
+  var md = VOCAB + "| 申込み | もうしこみ | 신청 |";
+  eq(wordAt(md, r)[2], "");
+  var r2 = ruby("申込", "もうしこ");
+  dom("li", r2, dom("ul", dom("li", "み")));
+  eq(wordAt(md, r2)[2], "");
+});
+
+test("hand-written <ruby>, also outside a paragraph", function () {
+  var r = dom("ruby", "取", dom("rt", "と"), "消", dom("rt", "けし"));
+  dom("div", r);
+  eq(wordAt(VOCAB + "| 取消 | とけし | 취소 |", r), ["取消", "とけし", "취소"]);
+});
+
+test("a kanji without a reading has no word line", function () {
+  eq(t.wordAt([], null), null);
+});
+
+function popupFor(target, k, md, d) {
+  var L = load({ language: "ko" });
+  var plugin = { app: {}, kanjiData: L.t.EMBEDDED_KANJI, store: d && d.store, settings: Object.assign({}, L.t.DEFAULT_SETTINGS) };
+  var modal = new L.t.JpViewerModal(plugin, null, md, md);
+  var el = new PopEl("jpv-popup");
+  modal.fillPopup(el, k, { closest: function () { return target; } });
+  return el;
+}
+
+test("popup order: word and its meaning, kanji, other words, then the study buttons", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, "みは");
+  var el = popupFor(r, "申", __SAMPLES__.ko, study(null));
+  var order = ["jpv-pop-word", "jpv-pop-head", "jpv-pop-section", "jpv-pop-study"];
+  eq(el.all().map(function (e) { return e.cls; }).filter(function (c) { return order.indexOf(c) >= 0; }), order);
+  var top = el.byCls("jpv-pop-word")[0];
+  eq([top.byCls("jpv-word-jp")[0].text, top.byCls("jpv-word-reading")[0].text, top.byCls("jpv-word-mean")[0].text],
+    ["申込み", "もうしこみ", "신청"]);
+});
+
+test("the bracketed part of the word on top is not listed as another word", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, "みは");
+  var el = popupFor(r, "申", VOCAB + "| 申込(もうしこ)み | もうしこみ | 신청 |\n| 申請 | しんせい | 신청서 |");
+  eq(el.byCls("jpv-pop-section")[0].byCls("jpv-word-jp").map(function (e) { return e.text; }), ["申請"]);
+});
+
+test("grammar from headings is labelled in the interface language", function () {
+  var r = ruby("問", "と");
+  dom("p", "を", r, "わず");
+  eq(popupFor(r, "問", __SAMPLES__.ko).byCls("jpv-word-pos")[0].text, "문법");
+});
+
+test("popup lists at most three other words, never the one on top", function () {
+  var r = ruby("参加", "さんか");
+  dom("p", r, "します");
+  var md = VOCAB + ["参加|さんか|참가", "参考|さんこう|참고", "持参|じさん|지참", "参上|さんじょう|찾아뵘", "古参|こさん|고참"]
+    .map(function (x) { return "|" + x + "|"; }).join("\n");
+  var el = popupFor(r, "参", md);
+  eq(el.byCls("jpv-pop-section")[0].byCls("jpv-word-jp").map(function (e) { return e.text; }), ["参考", "持参", "参上"]);
+});
+
+test("a word without a meaning in the note shows no meaning line, and is not repeated below", function () {
+  var r = ruby("昼夜", "ちゅうや");
+  dom("p", r, "を");
+  var el = popupFor(r, "昼", "昼夜(ちゅうや)を");
+  eq(el.byCls("jpv-word-jp").length, 1);
+  eq(el.byCls("jpv-word-mean").length, 0);
+  eq(el.byCls("jpv-pop-section").length, 0);
+});
+
+out("Popup pointer handling");
+
+/** Kanji span inside a ruby (or alone), with the calls the viewer makes. */
+function pointer(width) {
+  var timers = [], log = [];
+  var L = load({ width: width, onTimer: function (f) { timers.push(f); } });
+  var modal = new L.t.JpViewerModal({ app: {}, settings: {} }, null, "", "");
+  modal.showPopup = function (s) { log.push("show"); modal.activeSpan = s; };
+  modal.hidePopup = function () { log.push("hide"); };
+  modal.cancelHide = function () { log.push("keep"); };
+  var parts = [];
+  var rubyEl = { contains: function (x) { return parts.indexOf(x) >= 0; } };
+  function part(isKanji) {
+    var p = { closest: function (sel) { return sel === "ruby" ? rubyEl : isKanji ? p : null; } };
+    parts.push(p);
+    return p;
+  }
+  var outside = { closest: function () { return null; } };
+  return {
+    modal: modal, kanji: part(true), furigana: part(false), outside: outside,
+    /** what happened, with any timers run */
+    did: function () { timers.splice(0).forEach(function (f) { f(); }); return log.splice(0); },
+  };
+}
+
+test("moving from the kanji over its furigana to the popup keeps the popup open", function () {
+  var p = pointer(1280);
+  p.modal.onOver(p.kanji);
+  eq(p.did(), ["keep", "show"]);
+  p.modal.onOut(p.kanji, p.furigana);
+  eq(p.did(), [], "still inside the word");
+  p.modal.onOver(p.furigana);
+  eq(p.did(), ["keep"], "coming back from the popup");
+  p.modal.onOut(p.furigana, p.outside);
+  eq(p.did(), ["hide"]);
+  p.modal.onOut(p.kanji, null);
+  eq(p.did(), ["hide"], "pointer left the window");
+});
+
+test("furigana of another word neither opens nor keeps a popup", function () {
+  var p = pointer(1280);
+  p.modal.onOver(p.furigana);
+  eq(p.did(), []);
+});
+
+test("scrolling closes the popup, but not the sheet on a narrow screen", function () {
+  var wide = pointer(601), narrow = pointer(600);
+  wide.modal.onScroll();
+  narrow.modal.onScroll();
+  eq([wide.did(), narrow.did()], [["hide"], []]);
+});
+
+test("a scroll event that leaves the word in place does not close the popup", function () {
+  var p = pointer(1280), top = 300;
+  p.modal.activeSpan = { getBoundingClientRect: function () { return { top: top }; } };
+  p.modal.placedTop = 300;
+  p.modal.onScroll(); // the browser corrected the scroll position after a layout change
+  eq(p.did(), []);
+  top = 295;
+  p.modal.onScroll();
+  eq(p.did(), ["hide"]);
+});
+
+test("the sheet opens by tap only and does not close when the pointer leaves", function () {
+  var p = pointer(600);
+  p.modal.onOver(p.kanji);
+  p.modal.onOut(p.kanji, p.outside);
+  p.modal.scheduleHide();
+  eq(p.did(), []);
+});
+
+out("Popup position");
+
+function place(over) {
+  return t.popupPlace(Object.assign({ mid: 640, top: 500, bottom: 540, min: 44, vw: 1280, vh: 820, pw: 340, ph: 300 }, over));
+}
+
+test("above the word when there is room for 200px, clear of the toolbar", function () {
+  eq(place({}), { x: 470, y: 192, max: 440 });
+  eq(place({ top: 260, bottom: 300 }), { x: 470, y: 52, max: 200 }, "exactly 200px: shorter, scrolls inside");
+});
+
+test("below the word when there is less room above", function () {
+  eq(place({ top: 259, bottom: 300 }), { x: 470, y: 308, max: 504 });
+});
+
+test("no 200px on either side: the larger one", function () {
+  eq(place({ vh: 400, top: 200, bottom: 240 }), { x: 470, y: 248, max: 144 }, "below");
+  eq(place({ vh: 400, top: 220, bottom: 300 }), { x: 470, y: 52, max: 160 }, "above");
+});
+
+test("stays inside the window at both edges", function () {
+  eq([place({ mid: 10 }).x, place({ mid: 1275 }).x], [8, 932]);
 });
 
 out("Viewer font");
@@ -938,6 +1172,21 @@ test("a word cell with the reading after okurigana is cleaned", function () {
   eq(t.buildNoteDictionary(md).entries.map(function (e) { return [e.word, e.reading]; }), [["煮る", "にる"]]);
   var md2 = "| 단어 | 뜻 |\n|---|---|\n| 煮る（にる） | 삶다 |";
   eq(t.buildNoteDictionary(md2).entries.map(function (e) { return [e.word, e.reading]; }), [["煮る", "にる"]]);
+});
+
+test("a table without a reading column takes the whole word's reading from the brackets", function () {
+  var md = "| 단어 | 뜻 |\n|---|---|\n" + [
+    "申込(もうしこ)み", "取(と)り消(け)し", "～を問(と)わず", "煮る(にる)",
+    // Not all kana once replaced: keep the first bracket, or the kanji list would lose the word
+    "参加(さんか)者", "参加(さんか) [명사]",
+  ].map(function (w) { return "| " + w + " | 뜻 |\n"; }).join("");
+  var words = t.buildNoteDictionary(md, { requireReading: true }).entries
+    .filter(function (e) { return e.source === "table"; })
+    .map(function (e) { return [e.word, e.reading]; });
+  eq(words, [
+    ["申込み", "もうしこみ"], ["取り消し", "とりけし"], ["～を問わず", "をとわず"], ["煮る", "にる"],
+    ["参加者", "さんか"], ["参加[명사]", "さんか"],
+  ]);
 });
 
 out("Example sentences");

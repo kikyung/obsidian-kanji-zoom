@@ -79,6 +79,8 @@ const STRINGS = {
     gradeJinmei: "Jinmeiyō",
     notInDict: "Not in the kanji dictionary.",
     noteWords: "Words in this note",
+    otherWords: "Other words in this note",
+    grammar: "grammar",
     sFontSize: "Default font size",
     sFontSizeDesc: `Body text size in the viewer (${MIN_SIZE}–${MAX_SIZE}px).`,
     sFont: "Japanese font",
@@ -174,6 +176,8 @@ const STRINGS = {
     gradeJinmei: "인명용 한자",
     notInDict: "한자사전에 없는 글자입니다.",
     noteWords: "이 노트의 단어",
+    otherWords: "이 노트의 다른 단어",
+    grammar: "문법",
     sFontSize: "기본 글자 크기",
     sFontSizeDesc: `뷰어 본문 글자 크기 (${MIN_SIZE}–${MAX_SIZE}px)`,
     sFont: "일본어 글꼴",
@@ -645,7 +649,9 @@ function buildNoteDictionary(markdown, opts) {
       let reading = readCol >= 0 ? cells[readCol] : "";
       if (!reading) {
         const m = readingRe().exec(raw);
-        reading = m ? m[2] : tailReading;
+        const whole = raw.replace(readingRe(), "$2").replace(/[～~〜\s]/g, "");
+        // 参加(さんか)者 stays さんか: without a kana reading the kanji list would drop the word
+        reading = m ? (KANA_ONLY.test(whole) ? whole : m[2]) : tailReading;
       }
       upsert(word, {
         reading,
@@ -1179,6 +1185,117 @@ function enhanceRendered(root) {
 }
 
 /* ------------------------------------------------------------------ */
+/* The word being read                                                  */
+/* ------------------------------------------------------------------ */
+
+const BLOCK_SELECTOR = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote";
+const BLOCK_NAMES = new Set((BLOCK_SELECTOR + ", br, ul, ol, table, tr, div").toUpperCase().split(", "));
+const plainWord = (text) => (text || "").replace(/[～~〜\s]/g, "");
+
+function rubyParts(ruby) {
+  let base = "";
+  let rt = "";
+  for (const c of Array.from(ruby.childNodes)) {
+    const text = c.nodeType === 3 ? c.nodeValue : c.textContent;
+    if (c.nodeName === "RT") rt += text;
+    else if (c.nodeName !== "RP") base += text;
+  }
+  return { base: plainWord(base), rt: plainWord(rt) };
+}
+
+/** Text as units with known readings: one per ruby, otherwise one per character. */
+function readingUnits(node, out) {
+  for (const c of Array.from(node.childNodes)) {
+    if (c.nodeType === 3) {
+      for (const ch of plainWord(c.nodeValue)) out.push({ text: ch, kana: IS_KANJI.test(ch) ? null : ch });
+    } else if (c.nodeName === "RUBY") {
+      const { base, rt } = rubyParts(c);
+      out.push({ text: base, kana: rt || null, node: c });
+    } else if (c.nodeType === 1) {
+      const block = BLOCK_NAMES.has(c.nodeName);
+      if (block) out.push({ text: "\n", kana: null });
+      readingUnits(c, out);
+      if (block) out.push({ text: "\n", kana: null });
+    }
+  }
+  return out;
+}
+
+/** Reading of [start, end) in the joined units, or null when any part of it is unknown. */
+function readingBetween(units, start, end) {
+  let at = 0;
+  let kana = "";
+  for (const u of units) {
+    const from = at;
+    at += u.text.length;
+    if (at <= start || from >= end) continue;
+    if (u.kana === null || from < start || at > end) return null;
+    kana += u.kana;
+  }
+  return kana;
+}
+
+/**
+ * The word around a ruby, with the meaning written in the note: 申込(もうしこ)み → 申込み, もうしこみ, 신청.
+ * Without a match, only the ruby's own spelling and reading.
+ */
+function wordAt(entries, ruby) {
+  if (!ruby) return null;
+  const units = readingUnits(ruby.closest(BLOCK_SELECTOR) || ruby.parentElement, []);
+  const text = units.map((u) => u.text).join("");
+  const own = rubyParts(ruby);
+  let start = 0;
+  for (const u of units) {
+    if (u.node === ruby) break;
+    start += u.text.length;
+  }
+  const end = start + own.base.length;
+
+  let best = null;
+  for (const entry of entries) {
+    const word = plainWord(entry.word);
+    if (!entry.meaning || word.length < own.base.length) continue;
+    const kana = plainWord(entry.reading);
+    const byReading = KANA_ONLY.test(kana);
+    for (let i = text.indexOf(word, Math.max(0, end - word.length)); i >= 0 && i <= start; i = text.indexOf(word, i + 1)) {
+      const reading = readingBetween(units, i, i + word.length);
+      if (byReading && reading !== kana) continue;
+      const score = word.length * 2 + (byReading ? 1 : 0);
+      if (!best || score > best.score) best = { score, entry, reading: reading || entry.reading };
+      break;
+    }
+  }
+  if (!best) return { word: own.base, reading: own.rt, entry: null, own };
+  const { entry, reading } = best;
+  return { ...entry, reading, entry, own };
+}
+
+/* ------------------------------------------------------------------ */
+/* Popup position                                                       */
+/* ------------------------------------------------------------------ */
+
+const POPUP_GAP = 8;
+const POPUP_MIN_ROOM = 200;
+const SHEET_MAX_WIDTH = 600; // same as the narrow-screen media query in styles.css
+const MAX_OTHER_WORDS = 3;
+
+/**
+ * Above the word, over lines already read, unless there is too little room.
+ * mid/top/bottom: the word with its furigana; min: lower edge of the toolbar.
+ */
+function popupPlace({ mid, top, bottom, min, vw, vh, pw, ph }) {
+  const above = top - min - 2 * POPUP_GAP;
+  const below = vh - bottom - 2 * POPUP_GAP;
+  const up = above >= POPUP_MIN_ROOM || (below < POPUP_MIN_ROOM && above > below);
+  const max = Math.max(0, Math.min(up ? above : below, Math.round(vh * 0.7)));
+  return {
+    x: Math.max(POPUP_GAP, Math.min(vw - pw - POPUP_GAP, mid - pw / 2)),
+    y: up ? top - POPUP_GAP - Math.min(ph, max) : bottom + POPUP_GAP,
+    max,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Viewer modal                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -1340,19 +1457,8 @@ class JpViewerModal extends Modal {
     plugin.loadKanjiData();
 
     // --- hover / tap ---
-    body.addEventListener("mouseover", (e) => {
-      const span = e.target.closest && e.target.closest(".jpv-kanji");
-      if (!span) return;
-      this.cancelHide();
-      clearTimeout(this.showTimer);
-      this.showTimer = window.setTimeout(() => this.showPopup(span), 120);
-    });
-    body.addEventListener("mouseout", (e) => {
-      const span = e.target.closest && e.target.closest(".jpv-kanji");
-      if (!span) return;
-      clearTimeout(this.showTimer);
-      this.scheduleHide();
-    });
+    body.addEventListener("mouseover", (e) => this.onOver(e.target));
+    body.addEventListener("mouseout", (e) => this.onOut(e.target, e.relatedTarget));
     body.addEventListener("click", (e) => {
       const span = e.target.closest && e.target.closest(".jpv-kanji");
       if (span) {
@@ -1363,7 +1469,49 @@ class JpViewerModal extends Modal {
         this.hidePopup();
       }
     });
-    scroll.addEventListener("scroll", () => this.hidePopup(), { passive: true });
+    scroll.addEventListener("scroll", () => this.onScroll(), { passive: true });
+    this.component.registerDomEvent(window, "resize", () => {
+      if (this.activeSpan) this.placePopup(this.activeSpan);
+    });
+  }
+
+  /* ---------- pointer ---------- */
+
+  /** Narrow screens show the popup as a sheet at the bottom: opened by tap, kept while scrolling. */
+  isSheet() {
+    return window.innerWidth <= SHEET_MAX_WIDTH;
+  }
+
+  onOver(target) {
+    if (this.isSheet()) return;
+    const span = target.closest(".jpv-kanji");
+    if (span) {
+      this.cancelHide();
+      clearTimeout(this.showTimer);
+      this.showTimer = window.setTimeout(() => this.showPopup(span), 120);
+      return;
+    }
+    const ruby = this.activeSpan && this.activeSpan.closest("ruby");
+    if (ruby && ruby.contains(target)) this.cancelHide();
+  }
+
+  /** The popup sits above the furigana, so the way to it leads through the rest of the ruby. */
+  onOut(target, to) {
+    const span = target.closest(".jpv-kanji");
+    if (span) clearTimeout(this.showTimer);
+    const word = target.closest("ruby") || span;
+    if (word && !(to && word.contains(to))) this.scheduleHide();
+  }
+
+  /**
+   * Highlighting a kanji can make the browser lay out its line again and adjust the scroll
+   * position by a pixel or two. The word stays where it was, so the popup must stay too.
+   */
+  onScroll() {
+    if (this.isSheet()) return;
+    const span = this.activeSpan;
+    if (span && Math.abs(span.getBoundingClientRect().top - this.placedTop) < 4) return;
+    this.hidePopup();
   }
 
   applyFont() {
@@ -1427,6 +1575,7 @@ class JpViewerModal extends Modal {
 
   scheduleHide() {
     clearTimeout(this.hideTimer);
+    if (this.isSheet()) return;
     this.hideTimer = window.setTimeout(() => this.hidePopup(), 250);
   }
 
@@ -1453,53 +1602,44 @@ class JpViewerModal extends Modal {
 
   placePopup(span) {
     const el = this.popup;
-    // Position via CSS variables (styles.css reads --jpv-x / --jpv-y)
-    const place = (x, y) => {
-      el.style.setProperty("--jpv-x", `${x}px`);
-      el.style.setProperty("--jpv-y", `${y}px`);
-    };
     el.removeClass("jpv-hidden");
-    place(0, 0);
-    const r = span.getBoundingClientRect();
-    const pw = el.offsetWidth;
-    const ph = el.offsetHeight;
-    const margin = 8;
-    let left = r.left + r.width / 2 - pw / 2;
-    left = Math.max(margin, Math.min(window.innerWidth - pw - margin, left));
-    let top = r.bottom + margin;
-    if (top + ph > window.innerHeight - margin) {
-      const above = r.top - ph - margin;
-      top = above >= margin ? above : Math.max(margin, window.innerHeight - ph - margin);
+    const kanji = span.getBoundingClientRect();
+    if (this.isSheet()) {
+      const covered = kanji.bottom + 2 * POPUP_GAP - (window.innerHeight - el.offsetHeight);
+      if (covered > 0) this.scrollEl.scrollTop += covered;
+      return;
     }
-    place(left, top);
+    const ruby = span.closest("ruby");
+    const rt = ruby && ruby.querySelector("rt");
+    // A ruby can wrap onto two lines: use the furigana nearest to this kanji
+    const tops = rt
+      ? Array.from(rt.getClientRects()).sort((a, b) => Math.abs(a.bottom - kanji.top) - Math.abs(b.bottom - kanji.top))
+      : [];
+    this.placedTop = kanji.top;
+    // Position via CSS variables (styles.css reads --jpv-x / --jpv-y / --jpv-max)
+    el.style.removeProperty("--jpv-max");
+    const at = popupPlace({
+      mid: kanji.left + kanji.width / 2,
+      top: tops.length ? Math.min(kanji.top, tops[0].top) : kanji.top,
+      bottom: kanji.bottom,
+      min: this.scrollEl.getBoundingClientRect().top,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      pw: el.offsetWidth,
+      ph: el.offsetHeight,
+    });
+    el.style.setProperty("--jpv-x", `${at.x}px`);
+    el.style.setProperty("--jpv-y", `${at.y}px`);
+    el.style.setProperty("--jpv-max", `${at.max}px`);
   }
 
   fillPopup(el, k, span) {
     el.empty();
-    const info = this.plugin.kanjiData ? this.plugin.kanjiData[k] : null;
-    const s = this.plugin.settings;
-    const showMeanings = s.showMeanings;
-    const mean = info ? meaningsOf(info, meaningLangOf(s)) : null;
-    let headlineShown = false;
-
-    const head = el.createDiv({ cls: "jpv-pop-head" });
-    head.createDiv({ cls: "jpv-pop-char", text: k, attr: JA });
-    const meta = head.createDiv({ cls: "jpv-pop-meta" });
-    if (info && showKoreanOf(s) && info.ko && info.ko.length) {
-      meta.createDiv({ cls: "jpv-pop-ko", text: `${info.ko.join(", ")}  (${T.koReading})` });
-    } else if (mean && showMeanings && mean.list.length) {
-      // Non-Korean users: key meanings as the headline
-      meta.createDiv({ cls: "jpv-pop-headline", text: mean.list.slice(0, HEADLINE_MEANINGS).join(", ") });
-      headlineShown = true;
-    }
-    const badges = meta.createDiv({ cls: "jpv-pop-badges" });
-    const level = levelOf(this.plugin.kanjiData, k);
-    if (level) badges.createSpan({ cls: "jpv-badge", text: T.jlpt(level), attr: { title: T.jlptHint, "aria-label": T.jlptHint + " " + T.jlpt(level) } });
-    if (info && info.g) {
-      const g = info.g <= 6 ? T.gradeEdu(info.g) : info.g === 8 ? T.gradeJoyo : T.gradeJinmei;
-      badges.createSpan({ cls: "jpv-badge", text: g });
-    }
-    if (info && info.s) badges.createSpan({ cls: "jpv-badge", text: T.strokes(info.s) });
+    const main = el.createDiv({ cls: "jpv-pop-main" });
+    const current = wordAt(this.dict.entries, span.closest("ruby"));
+    if (current) this.wordRow(main, current, "jpv-pop-word");
+    this.fillKanji(main, k);
+    this.fillOtherWords(main, k, current);
 
     const store = this.plugin.store;
     if (store && isStudyKanji(k)) {
@@ -1510,42 +1650,73 @@ class JpViewerModal extends Modal {
     } else {
       this.studyBox = null;
     }
+  }
 
-    if (info) {
-      if (info.on && info.on.length) this.row(el, T.on, info.on.join("、"), "", JA);
-      if (info.kun && info.kun.length) this.row(el, T.kun, info.kun.join("、"), "", JA);
-      // Skip the full list when the headline already shows every meaning
-      const headlineCoversAll = headlineShown && mean.list.length <= HEADLINE_MEANINGS;
-      if (showMeanings && mean.list.length && !headlineCoversAll) {
-        this.row(el, `${T.meaning} (${mean.lang.toUpperCase()})`, mean.list.join(", "), "jpv-pop-en");
-        if (mean.lang !== "en" && info.m && info.m.length) {
-          this.row(el, `${T.meaning} (EN)`, info.m.join(", "), "jpv-pop-en");
-        }
-      }
+  fillKanji(el, k) {
+    const info = this.plugin.kanjiData ? this.plugin.kanjiData[k] : null;
+    const s = this.plugin.settings;
+    const mean = info && s.showMeanings ? meaningsOf(info, meaningLangOf(s)) : null;
+    let headlineShown = false;
+
+    const head = el.createDiv({ cls: "jpv-pop-head" });
+    head.createDiv({ cls: "jpv-pop-char", text: k, attr: JA });
+    const meta = head.createDiv({ cls: "jpv-pop-meta" });
+    if (!info) {
+      meta.createDiv({ cls: "jpv-empty", text: T.notInDict });
     } else {
-      el.createDiv({ cls: "jpv-empty", text: T.notInDict });
+      if (showKoreanOf(s) && info.ko && info.ko.length) {
+        meta.createDiv({ cls: "jpv-pop-ko", text: `${info.ko.join(", ")}  (${T.koReading})` });
+      } else if (mean && mean.list.length) {
+        // Non-Korean users: key meanings as the headline
+        meta.createDiv({ cls: "jpv-pop-headline", text: mean.list.slice(0, HEADLINE_MEANINGS).join(", ") });
+        headlineShown = true;
+      }
+      if (info.on && info.on.length) this.row(meta, T.on, info.on.join("、"), "", JA);
+      if (info.kun && info.kun.length) this.row(meta, T.kun, info.kun.join("、"), "", JA);
     }
 
-    // Words from this note that contain the kanji
-    const ruby = span.closest("ruby");
-    const ctxWord = ruby ? ruby.dataset.word : null;
-    let words = this.dict.entries.filter((e) => e.word.includes(k));
-    const rank = (e) =>
-      (e.word === ctxWord ? 0 : 10) + (e.source === "table" ? 0 : e.source === "grammar" ? 1 : 2);
-    words.sort((a, b) => rank(a) - rank(b) || a.word.length - b.word.length);
-    words = words.slice(0, 8);
+    const badges = el.createDiv({ cls: "jpv-pop-badges" });
+    const level = levelOf(this.plugin.kanjiData, k);
+    if (level) badges.createSpan({ cls: "jpv-badge", text: T.jlpt(level), attr: { title: T.jlptHint, "aria-label": T.jlptHint + " " + T.jlpt(level) } });
+    if (info && info.g) {
+      const g = info.g <= 6 ? T.gradeEdu(info.g) : info.g === 8 ? T.gradeJoyo : T.gradeJinmei;
+      badges.createSpan({ cls: "jpv-badge", text: g });
+    }
+    if (info && info.s) badges.createSpan({ cls: "jpv-badge", text: T.strokes(info.s) });
 
-    if (words.length) {
-      const sec = el.createDiv({ cls: "jpv-pop-section" });
-      sec.createDiv({ cls: "jpv-pop-section-title", text: T.noteWords });
-      for (const w of words) {
-        const row = sec.createDiv({ cls: "jpv-word" });
-        row.createSpan({ cls: "jpv-word-jp", text: w.word, attr: JA });
-        if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading, attr: JA });
-        if (w.pos) row.createSpan({ cls: "jpv-word-pos", text: w.pos });
-        if (w.meaning) row.createSpan({ cls: "jpv-word-mean", text: w.meaning });
+    // Skip the full list when the headline already shows every meaning
+    const headlineCoversAll = headlineShown && mean.list.length <= HEADLINE_MEANINGS;
+    if (mean && mean.list.length && !headlineCoversAll) {
+      this.row(el, `${T.meaning} (${mean.lang.toUpperCase()})`, mean.list.join(", "), "jpv-pop-en");
+      if (mean.lang !== "en" && info.m && info.m.length) {
+        this.row(el, `${T.meaning} (EN)`, info.m.join(", "), "jpv-pop-en");
       }
     }
+  }
+
+  /** Words from this note that contain the kanji, without the one shown on top. */
+  fillOtherWords(el, k, current) {
+    const rank = (e) => (e.source === "table" ? 0 : e.source === "grammar" ? 1 : 2);
+    // The bracketed part alone (申込 of 申込み) is not another word either, unless the note gives it a meaning
+    const isCurrent = (e) =>
+      current &&
+      (e === current.entry || (!e.meaning && e.word === current.own.base && e.reading === current.own.rt));
+    const words = this.dict.entries
+      .filter((e) => e.word.includes(k) && !isCurrent(e))
+      .sort((a, b) => rank(a) - rank(b) || a.word.length - b.word.length)
+      .slice(0, MAX_OTHER_WORDS);
+    if (!words.length) return;
+    const sec = el.createDiv({ cls: "jpv-pop-section" });
+    sec.createDiv({ cls: "jpv-pop-section-title", text: current ? T.otherWords : T.noteWords });
+    for (const w of words) this.wordRow(sec, w, "jpv-word");
+  }
+
+  wordRow(el, w, cls) {
+    const row = el.createDiv({ cls });
+    row.createSpan({ cls: "jpv-word-jp", text: w.word, attr: JA });
+    if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading, attr: JA });
+    if (w.pos) row.createSpan({ cls: "jpv-word-pos", text: w.source === "grammar" ? T.grammar : w.pos });
+    if (w.meaning) row.createSpan({ cls: "jpv-word-mean", text: w.meaning });
   }
 
   /** ☆ / ★ button, and the status buttons once the kanji is in the list. */
@@ -2388,6 +2559,8 @@ module.exports.__test = {
   mergeStudy,
   isStudyKanji,
   buildNoteDictionary,
+  wordAt,
+  popupPlace,
   wheelZoomStep,
   rememberScroll,
   scrollRatioOf,
