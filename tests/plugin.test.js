@@ -178,6 +178,11 @@ function makeObsidian(opts) {
       return el;
     }
   }
+  class Modal extends Base {
+    close() {
+      if (this.onDetach) this.onDetach(); // Obsidian removes the element before onClose
+    }
+  }
   class Scope {
     constructor(parent) {
       this.parent = parent;
@@ -190,7 +195,7 @@ function makeObsidian(opts) {
   var mod = {
     Scope: Scope,
     Plugin: Plugin,
-    Modal: Base,
+    Modal: Modal,
     ItemView: Base,
     MarkdownView: MarkdownView,
     MarkdownRenderer: {},
@@ -214,13 +219,15 @@ function load(opts) {
     return ob.mod;
   };
   var win = {
+    innerWidth: opts.width || 1280,
+    innerHeight: 800,
     localStorage: {
       getItem: function (k) {
         if (opts.onStorage) opts.onStorage(k);
         return null;
       },
     },
-    setTimeout: function () { return 1; },
+    setTimeout: function (f) { if (opts.onTimer) opts.onTimer(f); return 1; },
     clearTimeout: function () {},
     open: function () {},
   };
@@ -511,6 +518,275 @@ test("Korean popup: Korean reading on top and the note's words listed", function
 test("popup for a kanji outside the dictionary says so", function () {
   var el = popup("en", "𠮷", "");
   assert(el.texts().indexOf("Not in the kanji dictionary.") >= 0);
+});
+
+test("popup marks its Japanese as Japanese, so kanji get Japanese letterforms", function () {
+  var el = popup("ko", "参", __SAMPLES__.ko);
+  ["jpv-pop-char", "jpv-word-jp", "jpv-word-reading"].forEach(function (cls) {
+    eq(el.byCls(cls)[0].attr.lang, "ja", cls);
+  });
+  var on = el.all().filter(function (e) { return e.text === "サン、シン"; })[0];
+  eq(on.attr.lang, "ja", "on reading");
+  eq(el.byCls("jpv-pop-ko")[0].attr.lang, undefined, "Korean reading");
+});
+
+out("The word being read");
+
+/** Rendered-note stand-in: dom("p", "を", ruby("問", "と"), "わず") */
+function dom(name) {
+  var n = { nodeType: 1, nodeName: name.toUpperCase(), childNodes: [], parentElement: null };
+  Object.defineProperty(n, "textContent", {
+    get: function () { return n.childNodes.map(function (c) { return c.nodeType === 3 ? c.nodeValue : c.textContent; }).join(""); },
+  });
+  n.closest = function (sel) {
+    var names = sel.toUpperCase().split(/,\s*/);
+    for (var e = n; e; e = e.parentElement) if (names.indexOf(e.nodeName) >= 0) return e;
+    return null;
+  };
+  Array.prototype.slice.call(arguments, 1).forEach(function (c) {
+    if (typeof c === "string") c = { nodeType: 3, nodeName: "#text", nodeValue: c };
+    else c.parentElement = n;
+    n.childNodes.push(c);
+  });
+  return n;
+}
+/** The structure transformTextNode builds */
+function ruby(base, rt) {
+  return dom("ruby", dom("span", base), dom("rp", "("), dom("rt", rt), dom("rp", ")"));
+}
+function wordAt(md, target) {
+  var w = t.wordAt(t.buildNoteDictionary(md).entries, target);
+  return [w.word, w.reading, w.meaning || ""];
+}
+var VOCAB = "| 단어 | 읽기 | 뜻 |\n|---|---|---|\n";
+
+test("the longest note word around the tapped kanji wins, okurigana included", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, "みは", ruby("今日", "きょう"), "までです。");
+  eq(wordAt(VOCAB + "| 申込み | もうしこみ | 신청 |\n| 申込 | もうしこ | 짧은 것 |", r), ["申込み", "もうしこみ", "신청"]);
+  var q = ruby("問", "と");
+  dom("li", ruby("年齢", "ねんれい"), "を", q, "わず、");
+  eq(wordAt("## 문법: ～を問(と)わず — ~을 따지지 않고", q), ["を問わず", "をとわず", "~을 따지지 않고"]);
+});
+
+test("a word written the same but read differently does not lend its meaning", function () {
+  var r = ruby("辛", "から");
+  dom("p", r, "い料理");
+  var md = VOCAB + "| 辛い | つらい | 괴롭다 |";
+  eq(wordAt(md, r), ["辛", "から", ""]);
+  eq(wordAt(md + "\n| 辛い | からい | 맵다 |", r), ["辛い", "からい", "맵다"]);
+});
+
+test("readings that are missing or not kana are matched by spelling, shown as in the text", function () {
+  var r = ruby("参加", "さんか");
+  dom("td", r, "します");
+  ["sanka", "さんか / サンカ", ""].forEach(function (reading) {
+    eq(wordAt(VOCAB + "| 参加 | " + reading + " | 참가 |", r), ["参加", "さんか", "참가"], reading);
+  });
+});
+
+test("a kanji whose reading is unknown blocks a match by reading", function () {
+  var r = ruby("参加", "さんか");
+  dom("p", r, "者");
+  eq(wordAt(VOCAB + "| 参加者 | さんかしゃ | 참가자 |", r), ["参加", "さんか", ""]);
+});
+
+test("the match must cover the tapped word, not another place in the block", function () {
+  var second = ruby("加", "か");
+  dom("p", ruby("参加", "さんか"), "と", second);
+  eq(wordAt(VOCAB + "| 参加 | さんか | 참가 |", second), ["加", "か", ""]);
+});
+
+test("words do not join across line breaks or list items", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, dom("br"), "み");
+  var md = VOCAB + "| 申込み | もうしこみ | 신청 |";
+  eq(wordAt(md, r)[2], "");
+  var r2 = ruby("申込", "もうしこ");
+  dom("li", r2, dom("ul", dom("li", "み")));
+  eq(wordAt(md, r2)[2], "");
+});
+
+test("hand-written <ruby>, also outside a paragraph", function () {
+  var r = dom("ruby", "取", dom("rt", "と"), "消", dom("rt", "けし"));
+  dom("div", r);
+  eq(wordAt(VOCAB + "| 取消 | とけし | 취소 |", r), ["取消", "とけし", "취소"]);
+});
+
+test("a kanji without a reading has no word line", function () {
+  eq(t.wordAt([], null), null);
+});
+
+function popupFor(target, k, md, d) {
+  var L = load({ language: "ko" });
+  var plugin = { app: {}, kanjiData: L.t.EMBEDDED_KANJI, store: d && d.store, settings: Object.assign({}, L.t.DEFAULT_SETTINGS) };
+  var modal = new L.t.JpViewerModal(plugin, null, md, md);
+  var el = new PopEl("jpv-popup");
+  modal.fillPopup(el, k, { closest: function () { return target; } });
+  return el;
+}
+
+test("popup order: word and its meaning, kanji, other words, then the study buttons", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, "みは");
+  var el = popupFor(r, "申", __SAMPLES__.ko, study(null));
+  var order = ["jpv-pop-word", "jpv-pop-head", "jpv-pop-section", "jpv-pop-study"];
+  eq(el.all().map(function (e) { return e.cls; }).filter(function (c) { return order.indexOf(c) >= 0; }), order);
+  var top = el.byCls("jpv-pop-word")[0];
+  eq([top.byCls("jpv-word-jp")[0].text, top.byCls("jpv-word-reading")[0].text, top.byCls("jpv-word-mean")[0].text],
+    ["申込み", "もうしこみ", "신청"]);
+});
+
+test("the bracketed part of the word on top is not listed as another word", function () {
+  var r = ruby("申込", "もうしこ");
+  dom("p", r, "みは");
+  var el = popupFor(r, "申", VOCAB + "| 申込(もうしこ)み | もうしこみ | 신청 |\n| 申請 | しんせい | 신청서 |");
+  eq(el.byCls("jpv-pop-section")[0].byCls("jpv-word-jp").map(function (e) { return e.text; }), ["申請"]);
+});
+
+test("grammar from headings is labelled in the interface language", function () {
+  var r = ruby("問", "と");
+  dom("p", "を", r, "わず");
+  eq(popupFor(r, "問", __SAMPLES__.ko).byCls("jpv-word-pos")[0].text, "문법");
+});
+
+test("popup lists at most three other words, never the one on top", function () {
+  var r = ruby("参加", "さんか");
+  dom("p", r, "します");
+  var md = VOCAB + ["参加|さんか|참가", "参考|さんこう|참고", "持参|じさん|지참", "参上|さんじょう|찾아뵘", "古参|こさん|고참"]
+    .map(function (x) { return "|" + x + "|"; }).join("\n");
+  var el = popupFor(r, "参", md);
+  eq(el.byCls("jpv-pop-section")[0].byCls("jpv-word-jp").map(function (e) { return e.text; }), ["参考", "持参", "参上"]);
+});
+
+test("a word without a meaning in the note shows no meaning line, and is not repeated below", function () {
+  var r = ruby("昼夜", "ちゅうや");
+  dom("p", r, "を");
+  var el = popupFor(r, "昼", "昼夜(ちゅうや)を");
+  eq(el.byCls("jpv-word-jp").length, 1);
+  eq(el.byCls("jpv-word-mean").length, 0);
+  eq(el.byCls("jpv-pop-section").length, 0);
+});
+
+out("Popup pointer handling");
+
+/** Kanji span inside a ruby (or alone), with the calls the viewer makes. */
+function pointer(width) {
+  var timers = [], log = [];
+  var L = load({ width: width, onTimer: function (f) { timers.push(f); } });
+  var modal = new L.t.JpViewerModal({ app: {}, settings: {} }, null, "", "");
+  modal.showPopup = function (s) { log.push("show"); modal.activeSpan = s; };
+  modal.hidePopup = function () { log.push("hide"); };
+  modal.cancelHide = function () { log.push("keep"); };
+  var parts = [];
+  var rubyEl = { contains: function (x) { return parts.indexOf(x) >= 0; } };
+  function part(isKanji) {
+    var p = { closest: function (sel) { return sel === "ruby" ? rubyEl : isKanji ? p : null; } };
+    parts.push(p);
+    return p;
+  }
+  var outside = { closest: function () { return null; } };
+  return {
+    modal: modal, kanji: part(true), furigana: part(false), outside: outside,
+    /** what happened, with any timers run */
+    did: function () { timers.splice(0).forEach(function (f) { f(); }); return log.splice(0); },
+  };
+}
+
+test("moving from the kanji over its furigana to the popup keeps the popup open", function () {
+  var p = pointer(1280);
+  p.modal.onOver(p.kanji);
+  eq(p.did(), ["keep", "show"]);
+  p.modal.onOut(p.kanji, p.furigana);
+  eq(p.did(), [], "still inside the word");
+  p.modal.onOver(p.furigana);
+  eq(p.did(), ["keep"], "coming back from the popup");
+  p.modal.onOut(p.furigana, p.outside);
+  eq(p.did(), ["hide"]);
+  p.modal.onOut(p.kanji, null);
+  eq(p.did(), ["hide"], "pointer left the window");
+});
+
+test("furigana of another word neither opens nor keeps a popup", function () {
+  var p = pointer(1280);
+  p.modal.onOver(p.furigana);
+  eq(p.did(), []);
+});
+
+test("scrolling closes the popup, but not the sheet on a narrow screen", function () {
+  var wide = pointer(601), narrow = pointer(600);
+  wide.modal.onScroll();
+  narrow.modal.onScroll();
+  eq([wide.did(), narrow.did()], [["hide"], []]);
+});
+
+test("a scroll event that leaves the word in place does not close the popup", function () {
+  var p = pointer(1280), top = 300;
+  p.modal.activeSpan = { getBoundingClientRect: function () { return { top: top }; } };
+  p.modal.placedTop = 300;
+  p.modal.onScroll(); // the browser corrected the scroll position after a layout change
+  eq(p.did(), []);
+  top = 295;
+  p.modal.onScroll();
+  eq(p.did(), ["hide"]);
+});
+
+test("the sheet opens by tap only and does not close when the pointer leaves", function () {
+  var p = pointer(600);
+  p.modal.onOver(p.kanji);
+  p.modal.onOut(p.kanji, p.outside);
+  p.modal.scheduleHide();
+  eq(p.did(), []);
+});
+
+out("Popup position");
+
+function place(over) {
+  return t.popupPlace(Object.assign({ mid: 640, top: 500, bottom: 540, min: 44, vw: 1280, vh: 820, pw: 340, ph: 300 }, over));
+}
+
+test("above the word when there is room for 200px, clear of the toolbar", function () {
+  eq(place({}), { x: 470, y: 192, max: 440 });
+  eq(place({ top: 260, bottom: 300 }), { x: 470, y: 52, max: 200 }, "exactly 200px: shorter, scrolls inside");
+});
+
+test("below the word when there is less room above", function () {
+  eq(place({ top: 259, bottom: 300 }), { x: 470, y: 308, max: 504 });
+});
+
+test("no 200px on either side: the larger one", function () {
+  eq(place({ vh: 400, top: 200, bottom: 240 }), { x: 470, y: 248, max: 144 }, "below");
+  eq(place({ vh: 400, top: 220, bottom: 300 }), { x: 470, y: 52, max: 160 }, "above");
+});
+
+test("stays inside the window at both edges", function () {
+  eq([place({ mid: 10 }).x, place({ mid: 1275 }).x], [8, 932]);
+});
+
+out("Viewer font");
+
+test("gothic by default and for data saved by 0.2.2; unknown values fall back to gothic", function () {
+  eq(t.DEFAULT_SETTINGS.viewerFont, "gothic");
+  eq([undefined, null, "gothic", "brush", "mincho"].map(function (v) { return t.viewerFontOf({ viewerFont: v }); }),
+    ["gothic", "gothic", "gothic", "gothic", "mincho"]);
+});
+
+test("the font applies to the text and to an open popup, both ways", function () {
+  var L = load({ language: "ko" });
+  var plugin = { app: {}, settings: Object.assign({}, L.t.DEFAULT_SETTINGS, { viewerFont: "mincho" }) };
+  var modal = new L.t.JpViewerModal(plugin, null, "", "");
+  function el() {
+    var on = {};
+    return { on: on, toggleClass: function (c, v) { on[c] = v; } };
+  }
+  modal.bodyEl = el();
+  modal.applyFont(); // no popup yet
+  modal.popup = el();
+  modal.applyFont();
+  eq([modal.bodyEl.on["jpv-mincho"], modal.popup.on["jpv-mincho"]], [true, true]);
+  plugin.settings.viewerFont = "gothic";
+  modal.applyFont();
+  eq([modal.bodyEl.on["jpv-mincho"], modal.popup.on["jpv-mincho"]], [false, false]);
 });
 
 out("Wheel zoom");
@@ -904,6 +1180,21 @@ test("a word cell with the reading after okurigana is cleaned", function () {
   eq(t.buildNoteDictionary(md2).entries.map(function (e) { return [e.word, e.reading]; }), [["煮る", "にる"]]);
 });
 
+test("a table without a reading column takes the whole word's reading from the brackets", function () {
+  var md = "| 단어 | 뜻 |\n|---|---|\n" + [
+    "申込(もうしこ)み", "取(と)り消(け)し", "～を問(と)わず", "煮る(にる)",
+    // Not all kana once replaced: keep the first bracket, or the kanji list would lose the word
+    "参加(さんか)者", "参加(さんか) [명사]",
+  ].map(function (w) { return "| " + w + " | 뜻 |\n"; }).join("");
+  var words = t.buildNoteDictionary(md, { requireReading: true }).entries
+    .filter(function (e) { return e.source === "table"; })
+    .map(function (e) { return [e.word, e.reading]; });
+  eq(words, [
+    ["申込み", "もうしこみ"], ["取り消し", "とりけし"], ["～を問わず", "をとわず"], ["煮る", "にる"],
+    ["参加者", "さんか"], ["参加[명사]", "さんか"],
+  ]);
+});
+
 out("Example sentences");
 
 function ex(md, k) {
@@ -1231,8 +1522,8 @@ test("example sentences remember the line they came from", function () {
   eq(t.extractSentences(md, "料", 5).map(function (s) { return s.line; }), [4, 10]);
 });
 
-function viewerWithKeymap() {
-  var L = load({ language: "en" });
+function viewerWithKeymap(language) {
+  var L = load({ language: language || "en" });
   var stack = [];
   var keymap = {
     pushScope: function (sc) { stack.push(sc); },
@@ -1258,6 +1549,130 @@ test("Esc with the popup open closes only the popup", function () {
   eq(v.stack().length, 0, "scope popped once the popup is hidden");
 });
 
+/** PopEl plus what the toolbar and the text panel use */
+function UiEl(cls, text) { PopEl.call(this, cls, text); this.attr = {}; this.vars = {}; this.on = {}; var v = this.vars; this.style = { setProperty: function (k, x) { v[k] = x; } }; }
+UiEl.prototype = Object.create(PopEl.prototype);
+UiEl.prototype._make = function (o) {
+  var c = new UiEl(o && o.cls, o && o.text);
+  c.attr = Object.assign({}, o && o.attr);
+  this.kids.push(c);
+  return c;
+};
+UiEl.prototype.createDiv = UiEl.prototype.createSpan = UiEl.prototype._make;
+UiEl.prototype.createEl = function (tag, o) { var c = this._make(o); c.tag = tag; return c; };
+UiEl.prototype.addEventListener = function (type, f) { this.on[type] = f; };
+UiEl.prototype.setAttribute = function (k, v) { this.attr[k] = v; };
+UiEl.prototype.setText = function (x) { this.text = x; };
+UiEl.prototype.has = function (c) { return this.cls.split(" ").indexOf(c) >= 0; };
+UiEl.prototype.toggleClass = function (c, on) {
+  this.cls = this.cls.split(" ").filter(function (x) { return x && x !== c; }).concat(on ? [c] : []).join(" ");
+};
+UiEl.prototype.addClass = function (c) { this.toggleClass(c, true); };
+UiEl.prototype.removeClass = function (c) { this.toggleClass(c, false); };
+UiEl.prototype.contains = function (x) { return this.all().indexOf(x) >= 0; };
+UiEl.prototype.focus = function () { this.focused = true; };
+UiEl.prototype.tagged = function (tag) { return this.all().filter(function (e) { return e.tag === tag; }); };
+
+function viewerWithToolbar() {
+  var v = viewerWithKeymap("ko");
+  var m = v.modal, root = new UiEl("modal-content");
+  v.saves = 0;
+  m.plugin.saveSettingsDebounced = function () { v.saves++; };
+  m.bodyEl = new UiEl("jpv-body");
+  m.scrollEl = { scrollTop: 0 };
+  m.buildToolbar(root);
+  m.applySettings();
+  v.root = root;
+  v.bar = root.byCls("jpv-toolbar")[0];
+  v.panel = root.byCls("jpv-panel")[0];
+  v.buttons = v.bar.tagged("button");
+  v.furigana = v.buttons[0];
+  v.aa = v.buttons[1];
+  v.esc = function () { return v.stack()[0].keys.filter(function (k) { return k.key === "Escape"; })[0].func(); };
+  return v;
+}
+
+test("toolbar: title, font size, furigana, Aa, list, close; the rest is in the panel", function () {
+  var v = viewerWithToolbar();
+  eq(v.bar.kids.map(function (e) { return e.text; }), ["Kanji Zoom", "", "후리가나", "Aa", "★", "✕"]);
+  eq(v.bar.tagged("input")[0].attr["aria-label"], "글자 크기");
+  eq(v.buttons.map(function (b) { return b.attr["aria-label"]; }), [undefined, "글자 설정", "한자장", "닫기 (Esc)"]);
+  eq([v.bar.tagged("input").length, v.panel.tagged("input").length], [1, 1]);
+  assert(!v.bar.contains(v.panel), "the panel must stay outside the window drag region");
+  assert(v.panel.has("jpv-hidden"), "panel open at start");
+});
+
+test("furigana button shows and changes the setting", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  eq([v.furigana.attr["aria-pressed"], m.bodyEl.has("jpv-hide-furigana")], ["true", false]);
+  v.furigana.on.click();
+  eq([m.plugin.settings.showFurigana, v.furigana.attr["aria-pressed"], m.bodyEl.has("jpv-hide-furigana"), v.saves],
+    [false, "false", true, 1]);
+});
+
+test("size slider and panel controls change the text and are saved", function () {
+  var v = viewerWithToolbar(), m = v.modal, s = m.plugin.settings;
+  var size = v.bar.tagged("input")[0], line = v.panel.tagged("input")[0], fonts = v.panel.tagged("button");
+  size.value = "40"; size.on.input();
+  line.value = "1.8"; line.on.input();
+  eq(fonts.map(function (b) { return [b.text, b.attr["aria-pressed"]]; }), [["고딕", "true"], ["명조", "false"]]);
+  fonts[1].on.click();
+  eq([s.fontSize, s.lineHeight, s.viewerFont, v.saves], [40, 1.8, "mincho", 3]);
+  eq([m.bodyEl.vars["--jpv-size"], m.bodyEl.vars["--jpv-line"], m.bodyEl.has("jpv-mincho")], ["40px", "1.8", true]);
+  eq(fonts.map(function (b) { return b.attr["aria-pressed"]; }), ["false", "true"]);
+  m.setSize(500); // keys, wheel and pinch go through setSize too
+  eq([size.value, v.bar.byCls("jpv-size-value")[0].text], ["72", "72px"]);
+});
+
+test("Aa opens the panel and closes the popup; no popup on hover meanwhile", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  var kanji = { removeClass: function () {}, closest: function () { return kanji; } };
+  m.popup = new UiEl("jpv-popup");
+  m.activeSpan = kanji;
+  m.holdEscape();
+  v.aa.on.click();
+  eq([v.panel.has("jpv-hidden"), v.aa.attr["aria-expanded"], m.popup.has("jpv-hidden"), v.stack().length], [false, "true", true, 1]);
+  m.showTimer = null;
+  m.onOver(kanji);
+  eq(m.showTimer, null, "hover started a popup");
+  v.aa.on.click();
+  eq([v.panel.has("jpv-hidden"), v.aa.attr["aria-expanded"], v.stack().length], [true, "false", 0]);
+});
+
+test("Esc with the panel open closes only the panel, also after scrolling", function () {
+  var v = viewerWithToolbar();
+  v.aa.on.click();
+  v.modal.onScroll();
+  eq(v.stack().length, 1, "Esc would close the viewer");
+  eq(v.esc(), false);
+  eq([v.panel.has("jpv-hidden"), v.stack().length, v.aa.focused], [true, 0, true]);
+});
+
+test("a press outside the panel closes it, one inside does not", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  v.aa.on.click();
+  m.onPress(v.panel.tagged("input")[0]);
+  m.onPress(v.aa); // its own click handler decides
+  eq(v.panel.has("jpv-hidden"), false);
+  m.onPress(m.bodyEl);
+  eq(v.panel.has("jpv-hidden"), true);
+});
+
+test("tapping a kanji with the panel open swaps the panel for the popup, Esc still held", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  m.popup = new UiEl("jpv-popup jpv-hidden");
+  m.fillPopup = function () {};
+  m.placePopup = function () { m.popup.removeClass("jpv-hidden"); };
+  v.aa.on.click();
+  var kanji = new UiEl("jpv-kanji");
+  kanji.dataset = { k: "参" };
+  m.showPopup(kanji);
+  m.onPress(kanji);
+  eq([v.panel.has("jpv-hidden"), m.popup.has("jpv-hidden"), v.stack().length], [true, false, 1]);
+  v.esc();
+  eq([m.popup.has("jpv-hidden"), v.stack().length], [true, 0]);
+});
+
 test("closing the viewer releases the popup scope", function () {
   var v = viewerWithKeymap();
   v.modal.holdEscape();
@@ -1281,6 +1696,62 @@ test("reading positions: newest kept, top of note forgotten, size capped", funct
   assert(m.has("n59") && !m.has("n0"), "oldest entries should go first");
   t.rememberScroll(m, "", 0.5);
   assert(!m.has(""), "untitled viewer has no key");
+});
+
+test("changing the text size keeps the line being read in place", function () {
+  var v = viewerWithToolbar(), m = v.modal, px = 30, apply = m.applySettings;
+  m.applySettings = function () { apply.call(m); px = m.plugin.settings.fontSize; };
+  // Two paragraphs, 10 and 20 lines tall; the reader is halfway through the second one.
+  var para = function (from, lines) {
+    return { getBoundingClientRect: function () {
+      var top = 44 + from * px - m.scrollEl.scrollTop;
+      return { top: top, bottom: top + lines * px, height: lines * px };
+    } };
+  };
+  m.scrollEl = { scrollTop: 600, getBoundingClientRect: function () { return { top: 44 }; } };
+  m.bodyEl.querySelectorAll = function () { return [para(0, 10), para(10, 20)]; };
+  m.setSize(60);
+  eq(m.scrollEl.scrollTop, 1200);
+  m.setSize(30);
+  eq(m.scrollEl.scrollTop, 600);
+  m.scrollEl.scrollTop = 0;
+  m.setSize(60);
+  eq(m.scrollEl.scrollTop, 0);
+});
+
+test("the text can be resized while the note is still rendering", function () {
+  var v = viewerWithToolbar(), m = v.modal;
+  m.scrollEl = undefined; // set once the note is rendered
+  m.setSize(40);
+  eq([m.bodyEl.vars["--jpv-size"], v.saves], ["40px", 1]);
+});
+
+test("the sheet brings its word into view when it opens, not when a kanji is saved later", function () {
+  var L = load({ language: "ko", width: 390 });
+  var m = new L.t.JpViewerModal({ app: {}, settings: {} }, null, "", "");
+  var bottom = 700;
+  var kanji = { dataset: { k: "参" }, addClass: function () {}, removeClass: function () {},
+    getBoundingClientRect: function () { return { top: bottom - 40, bottom: bottom }; } };
+  m.popup = { offsetHeight: 300, addClass: function () {}, removeClass: function () {} };
+  m.scrollEl = { scrollTop: 1000 };
+  m.fillPopup = m.renderStudy = function () {};
+  m.studyBox = {};
+  m.showPopup(kanji);
+  eq(m.scrollEl.scrollTop, 1216, "16px above the sheet");
+  bottom = 2500; // the reader scrolled back up
+  m.scrollEl.scrollTop = 200;
+  m.refreshStudy();
+  eq(m.scrollEl.scrollTop, 200);
+});
+
+test("the reading position is saved before Obsidian detaches the viewer", function () {
+  var L = load({ language: "en" });
+  var plugin = { app: {}, settings: Object.assign({}, L.t.DEFAULT_SETTINGS), scrollMemory: new Map() };
+  var modal = new L.t.JpViewerModal(plugin, { path: "n.md", basename: "n" }, "", "");
+  modal.scrollEl = { scrollTop: 250, scrollHeight: 1500, clientHeight: 1000 };
+  modal.onDetach = function () { modal.scrollEl = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 }; };
+  modal.close();
+  eq(plugin.scrollMemory.get("n.md"), 0.5);
 });
 
 test("viewer keys a section separately from the whole note", function () {

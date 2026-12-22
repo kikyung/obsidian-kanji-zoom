@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS = {
   searchFolder: "", // kanji list: notes to search ("" = whole vault)
   listGroup: "status", // kanji list grouping: status | level | recent | frequent
   listLevel: "all", // kanji list filter: all | 5 … 1 (N5 … N1) | none
+  viewerFont: "gothic", // gothic | mincho
 };
 
 const MEANING_LANGS = {
@@ -64,6 +65,7 @@ const STRINGS = {
     viewer: "Kanji Zoom",
     fontSize: "Font size",
     lineHeight: "Line height",
+    textSettings: "Text settings",
     furigana: "Furigana",
     close: "Close (Esc)",
     koReading: "Korean",
@@ -78,8 +80,13 @@ const STRINGS = {
     gradeJinmei: "Jinmeiyō",
     notInDict: "Not in the kanji dictionary.",
     noteWords: "Words in this note",
+    otherWords: "Other words in this note",
+    grammar: "grammar",
     sFontSize: "Default font size",
     sFontSizeDesc: `Body text size in the viewer (${MIN_SIZE}–${MAX_SIZE}px).`,
+    sFont: "Japanese font",
+    sFontDesc: "Font for Japanese in the viewer and the kanji popup. Uses the fonts on your device.",
+    fonts: { gothic: "Gothic (sans-serif)", mincho: "Mincho (serif)" },
     sFurigana: "Show furigana",
     sFuriganaDesc: "Show readings written as 参加(さんか) above the kanji.",
     sSection: "Section buttons",
@@ -156,6 +163,7 @@ const STRINGS = {
     viewer: "Kanji Zoom",
     fontSize: "글자 크기",
     lineHeight: "줄 간격",
+    textSettings: "글자 설정",
     furigana: "후리가나",
     close: "닫기 (Esc)",
     koReading: "한국 한자음",
@@ -170,8 +178,13 @@ const STRINGS = {
     gradeJinmei: "인명용 한자",
     notInDict: "한자사전에 없는 글자입니다.",
     noteWords: "이 노트의 단어",
+    otherWords: "이 노트의 다른 단어",
+    grammar: "문법",
     sFontSize: "기본 글자 크기",
     sFontSizeDesc: `뷰어 본문 글자 크기 (${MIN_SIZE}–${MAX_SIZE}px)`,
+    sFont: "일본어 글꼴",
+    sFontDesc: "뷰어와 한자 팝업의 일본어 글꼴. 기기에 있는 글꼴을 사용",
+    fonts: { gothic: "고딕", mincho: "명조" },
     sFurigana: "후리가나 표시",
     sFuriganaDesc: "参加(さんか) 형식의 읽기를 한자 위 작은 글씨로 표시",
     sSection: "섹션 제목 옆 버튼",
@@ -274,6 +287,10 @@ function meaningsOf(info, lang) {
     return { lang, list: info["m_" + lang] };
   }
   return { lang: "en", list: info.m || [] };
+}
+
+function viewerFontOf(settings) {
+  return settings.viewerFont === "mincho" ? "mincho" : "gothic";
 }
 
 function showKoreanOf(settings) {
@@ -634,7 +651,9 @@ function buildNoteDictionary(markdown, opts) {
       let reading = readCol >= 0 ? cells[readCol] : "";
       if (!reading) {
         const m = readingRe().exec(raw);
-        reading = m ? m[2] : tailReading;
+        const whole = raw.replace(readingRe(), "$2").replace(/[～~〜\s]/g, "");
+        // 参加(さんか)者 stays さんか: without a kana reading the kanji list would drop the word
+        reading = m ? (KANA_ONLY.test(whole) ? whole : m[2]) : tailReading;
       }
       upsert(word, {
         reading,
@@ -1091,6 +1110,7 @@ function appendKanjiText(parent, text) {
     if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
     const span = document.createElement("span");
     span.className = "jpv-kanji";
+    span.lang = "ja";
     span.dataset.k = m[0];
     span.textContent = m[0];
     parent.appendChild(span);
@@ -1130,6 +1150,7 @@ function transformTextNode(node, inRuby) {
     }
     const ruby = document.createElement("ruby");
     ruby.dataset.word = seg.base;
+    ruby.lang = "ja";
     appendKanjiText(ruby, seg.base);
     const rp1 = document.createElement("rp");
     rp1.textContent = "(";
@@ -1163,6 +1184,117 @@ function enhanceRendered(root) {
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const n of nodes) transformTextNode(n, !!n.parentElement.closest("ruby"));
+}
+
+/* ------------------------------------------------------------------ */
+/* The word being read                                                  */
+/* ------------------------------------------------------------------ */
+
+const BLOCK_SELECTOR = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote";
+const BLOCK_NAMES = new Set((BLOCK_SELECTOR + ", br, ul, ol, table, tr, div").toUpperCase().split(", "));
+const plainWord = (text) => (text || "").replace(/[～~〜\s]/g, "");
+
+function rubyParts(ruby) {
+  let base = "";
+  let rt = "";
+  for (const c of Array.from(ruby.childNodes)) {
+    const text = c.nodeType === 3 ? c.nodeValue : c.textContent;
+    if (c.nodeName === "RT") rt += text;
+    else if (c.nodeName !== "RP") base += text;
+  }
+  return { base: plainWord(base), rt: plainWord(rt) };
+}
+
+/** Text as units with known readings: one per ruby, otherwise one per character. */
+function readingUnits(node, out) {
+  for (const c of Array.from(node.childNodes)) {
+    if (c.nodeType === 3) {
+      for (const ch of plainWord(c.nodeValue)) out.push({ text: ch, kana: IS_KANJI.test(ch) ? null : ch });
+    } else if (c.nodeName === "RUBY") {
+      const { base, rt } = rubyParts(c);
+      out.push({ text: base, kana: rt || null, node: c });
+    } else if (c.nodeType === 1) {
+      const block = BLOCK_NAMES.has(c.nodeName);
+      if (block) out.push({ text: "\n", kana: null });
+      readingUnits(c, out);
+      if (block) out.push({ text: "\n", kana: null });
+    }
+  }
+  return out;
+}
+
+/** Reading of [start, end) in the joined units, or null when any part of it is unknown. */
+function readingBetween(units, start, end) {
+  let at = 0;
+  let kana = "";
+  for (const u of units) {
+    const from = at;
+    at += u.text.length;
+    if (at <= start || from >= end) continue;
+    if (u.kana === null || from < start || at > end) return null;
+    kana += u.kana;
+  }
+  return kana;
+}
+
+/**
+ * The word around a ruby, with the meaning written in the note: 申込(もうしこ)み → 申込み, もうしこみ, 신청.
+ * Without a match, only the ruby's own spelling and reading.
+ */
+function wordAt(entries, ruby) {
+  if (!ruby) return null;
+  const units = readingUnits(ruby.closest(BLOCK_SELECTOR) || ruby.parentElement, []);
+  const text = units.map((u) => u.text).join("");
+  const own = rubyParts(ruby);
+  let start = 0;
+  for (const u of units) {
+    if (u.node === ruby) break;
+    start += u.text.length;
+  }
+  const end = start + own.base.length;
+
+  let best = null;
+  for (const entry of entries) {
+    const word = plainWord(entry.word);
+    if (!entry.meaning || word.length < own.base.length) continue;
+    const kana = plainWord(entry.reading);
+    const byReading = KANA_ONLY.test(kana);
+    for (let i = text.indexOf(word, Math.max(0, end - word.length)); i >= 0 && i <= start; i = text.indexOf(word, i + 1)) {
+      const reading = readingBetween(units, i, i + word.length);
+      if (byReading && reading !== kana) continue;
+      const score = word.length * 2 + (byReading ? 1 : 0);
+      if (!best || score > best.score) best = { score, entry, reading: reading || entry.reading };
+      break;
+    }
+  }
+  if (!best) return { word: own.base, reading: own.rt, entry: null, own };
+  const { entry, reading } = best;
+  return { ...entry, reading, entry, own };
+}
+
+/* ------------------------------------------------------------------ */
+/* Popup position                                                       */
+/* ------------------------------------------------------------------ */
+
+const POPUP_GAP = 8;
+const POPUP_MIN_ROOM = 200;
+const SHEET_MAX_WIDTH = 600; // same as the narrow-screen media query in styles.css
+const MAX_OTHER_WORDS = 3;
+
+/**
+ * Above the word, over lines already read, unless there is too little room.
+ * mid/top/bottom: the word with its furigana; min: lower edge of the toolbar.
+ */
+function popupPlace({ mid, top, bottom, min, vw, vh, pw, ph }) {
+  const above = top - min - 2 * POPUP_GAP;
+  const below = vh - bottom - 2 * POPUP_GAP;
+  const up = above >= POPUP_MIN_ROOM || (below < POPUP_MIN_ROOM && above > below);
+  const max = Math.max(0, Math.min(up ? above : below, Math.round(vh * 0.7)));
+  return {
+    x: Math.max(POPUP_GAP, Math.min(vw - pw - POPUP_GAP, mid - pw / 2)),
+    y: up ? top - POPUP_GAP - Math.min(ph, max) : bottom + POPUP_GAP,
+    max,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1200,6 +1332,8 @@ function scrollRatioOf(el) {
   return room > 0 ? Math.min(1, Math.max(0, el.scrollTop / room)) : 0;
 }
 
+const JA = { lang: "ja" };
+
 class JpViewerModal extends Modal {
   /** section: the heading line when only one section is shown (keeps its own reading position) */
   constructor(plugin, file, markdown, fullMarkdown, section) {
@@ -1223,69 +1357,12 @@ class JpViewerModal extends Modal {
     this.contentEl.empty();
     this.component.load();
 
-    // --- toolbar ---
-    const bar = this.contentEl.createDiv({ cls: "jpv-toolbar" });
-    bar.createDiv({ cls: "jpv-title", text: this.file ? this.file.basename : T.viewer });
-
-    const sizeLabel = bar.createEl("label", { text: T.fontSize });
-    const slider = sizeLabel.createEl("input", {
-      attr: { type: "range", min: String(MIN_SIZE), max: String(MAX_SIZE), step: "2" },
-    });
-    slider.value = String(s.fontSize);
-    const sizeVal = sizeLabel.createSpan({ cls: "jpv-size-value" });
-
-    const lineLabel = bar.createEl("label", { text: T.lineHeight });
-    const lineSlider = lineLabel.createEl("input", {
-      attr: { type: "range", min: "1.4", max: "3.2", step: "0.1" },
-    });
-    lineSlider.value = String(s.lineHeight);
-
-    const furiLabel = bar.createEl("label", { text: T.furigana });
-    const furiToggle = furiLabel.createEl("input", { attr: { type: "checkbox" } });
-    furiToggle.checked = s.showFurigana;
-
-    const listBtn = bar.createEl("button", { text: "★ " + T.openList });
-    listBtn.addEventListener("click", () => {
-      this.close();
-      plugin.openKanjiList();
-    });
-
-    const closeBtn = bar.createEl("button", { text: T.close });
-    closeBtn.addEventListener("click", () => this.close());
-
-    // --- body ---
-    const scroll = this.contentEl.createDiv({ cls: "jpv-scroll" });
+    const main = this.buildToolbar(this.contentEl);
+    const scroll = main.createDiv({ cls: "jpv-scroll", attr: { tabindex: "-1" } });
     const body = scroll.createDiv({ cls: "jpv-body markdown-rendered" });
     this.bodyEl = body;
-
-    const applySize = () => {
-      body.style.setProperty("--jpv-size", `${s.fontSize}px`);
-      sizeVal.setText(`${s.fontSize}px`);
-      slider.value = String(s.fontSize);
-    };
-    const applyLine = () => body.style.setProperty("--jpv-line", String(s.lineHeight));
-    const applyFuri = () => body.toggleClass("jpv-hide-furigana", !s.showFurigana);
-    applySize();
-    applyLine();
-    applyFuri();
-
-    this.setSize = (v) => {
-      s.fontSize = Math.max(MIN_SIZE, Math.min(MAX_SIZE, v));
-      applySize();
-      plugin.saveSettingsDebounced();
-    };
-
-    slider.addEventListener("input", () => this.setSize(Number(slider.value)));
-    lineSlider.addEventListener("input", () => {
-      s.lineHeight = Number(lineSlider.value);
-      applyLine();
-      plugin.saveSettingsDebounced();
-    });
-    furiToggle.addEventListener("change", () => {
-      s.showFurigana = furiToggle.checked;
-      applyFuri();
-      plugin.saveSettingsDebounced();
-    });
+    this.applySettings();
+    this.contentEl.addEventListener("click", (e) => this.onPress(e.target));
 
     // Keyboard + / -
     this.scope.register([], "=", () => (this.setSize(s.fontSize + 2), false));
@@ -1319,24 +1396,15 @@ class JpViewerModal extends Modal {
     }
     enhanceRendered(body);
     this.scrollEl = scroll;
+    // Arrow keys and Space scroll the note instead of acting on a toolbar button
+    scroll.focus({ preventScroll: true });
     this.restoreScroll();
 
     plugin.loadKanjiData();
 
     // --- hover / tap ---
-    body.addEventListener("mouseover", (e) => {
-      const span = e.target.closest && e.target.closest(".jpv-kanji");
-      if (!span) return;
-      this.cancelHide();
-      clearTimeout(this.showTimer);
-      this.showTimer = window.setTimeout(() => this.showPopup(span), 120);
-    });
-    body.addEventListener("mouseout", (e) => {
-      const span = e.target.closest && e.target.closest(".jpv-kanji");
-      if (!span) return;
-      clearTimeout(this.showTimer);
-      this.scheduleHide();
-    });
+    body.addEventListener("mouseover", (e) => this.onOver(e.target));
+    body.addEventListener("mouseout", (e) => this.onOut(e.target, e.relatedTarget));
     body.addEventListener("click", (e) => {
       const span = e.target.closest && e.target.closest(".jpv-kanji");
       if (span) {
@@ -1347,7 +1415,176 @@ class JpViewerModal extends Modal {
         this.hidePopup();
       }
     });
-    scroll.addEventListener("scroll", () => this.hidePopup(), { passive: true });
+    scroll.addEventListener("scroll", () => this.onScroll(), { passive: true });
+    this.component.registerDomEvent(window, "resize", () => {
+      if (this.activeSpan) this.placePopup(this.activeSpan);
+    });
+  }
+
+  /* ---------- toolbar and text panel ---------- */
+
+  /** One-line toolbar, then the area below it, which holds the text panel. Returns that area. */
+  buildToolbar(root) {
+    const { plugin } = this;
+    const bar = root.createDiv({ cls: "jpv-toolbar" });
+    bar.createDiv({ cls: "jpv-title", text: this.file ? this.file.basename : T.viewer });
+    const button = (text, label, onClick) => {
+      const el = bar.createEl("button", { text, attr: { type: "button" } });
+      if (label) {
+        el.setAttribute("aria-label", label);
+        el.setAttribute("title", label);
+      }
+      el.addEventListener("click", onClick);
+      return el;
+    };
+    const ui = (this.ui = { fonts: {} });
+    const size = bar.createDiv({ cls: "jpv-size" });
+    ui.size = {
+      input: size.createEl("input", {
+        attr: { type: "range", min: String(MIN_SIZE), max: String(MAX_SIZE), step: "2", "aria-label": T.fontSize, title: T.fontSize },
+      }),
+      value: size.createSpan({ cls: "jpv-size-value" }),
+    };
+    ui.size.input.addEventListener("input", () => this.setSize(Number(ui.size.input.value)));
+    ui.furigana = button(T.furigana, "", () => this.changeSetting("showFurigana", !plugin.settings.showFurigana));
+    ui.aa = button("Aa", T.textSettings, () => this.togglePanel(!this.panelOpen));
+    button("★", T.openList, () => {
+      this.close();
+      plugin.openKanjiList();
+    });
+    button("✕", T.close, () => this.close());
+
+    const main = root.createDiv({ cls: "jpv-main" });
+    // Outside the toolbar, which is the window drag region
+    ui.panel = main.createDiv({
+      cls: "jpv-panel jpv-hidden",
+      attr: { role: "group", "aria-label": T.textSettings },
+    });
+    this.buildPanel(ui);
+    this.togglePanel(false);
+    return main;
+  }
+
+  buildPanel(ui) {
+    const lineRow = ui.panel.createEl("label", { cls: "jpv-panel-row" });
+    lineRow.createSpan({ text: T.lineHeight });
+    ui.line = {
+      value: lineRow.createSpan({ cls: "jpv-panel-value" }),
+      input: lineRow.createEl("input", { attr: { type: "range", min: "1.4", max: "3.2", step: "0.1" } }),
+    };
+    ui.line.input.addEventListener("input", () => this.changeSetting("lineHeight", Number(ui.line.input.value)));
+
+    const row = ui.panel.createDiv({ cls: "jpv-panel-row" });
+    row.createSpan({ text: T.sFont });
+    const group = row.createDiv({ cls: "jpv-panel-fonts", attr: { role: "group", "aria-label": T.sFont } });
+    for (const [id, label] of Object.entries(T.fonts)) {
+      const el = group.createEl("button", { text: label, attr: { type: "button" } });
+      el.addEventListener("click", () => this.changeSetting("viewerFont", id));
+      ui.fonts[id] = el;
+    }
+  }
+
+  changeSetting(key, value) {
+    this.plugin.settings[key] = value;
+    this.keepPlace(() => this.applySettings());
+    this.plugin.saveSettingsDebounced();
+  }
+
+  /** Runs a change that re-flows the text, then scrolls so the same line stays at the top. */
+  keepPlace(change) {
+    const { scrollEl, bodyEl } = this;
+    // No scrollEl yet while the note is still rendering
+    if (!scrollEl || !scrollEl.scrollTop) return change();
+    const edge = scrollEl.getBoundingClientRect().top;
+    const blocks = Array.from(bodyEl.querySelectorAll("p, li, tr, pre, h1, h2, h3, h4, h5, h6"));
+    const line = blocks.find((el) => el.getBoundingClientRect().bottom > edge);
+    const before = line && line.getBoundingClientRect();
+    change();
+    if (!line) return;
+    const after = line.getBoundingClientRect();
+    const offset = before.top - edge;
+    scrollEl.scrollTop += after.top - edge - (offset < 0 ? (offset * after.height) / before.height : offset);
+  }
+
+  setSize(v) {
+    this.changeSetting("fontSize", Math.max(MIN_SIZE, Math.min(MAX_SIZE, v)));
+  }
+
+  /** Put the settings on the text and on the controls. */
+  applySettings() {
+    const { bodyEl: body, ui } = this;
+    const s = this.plugin.settings;
+    const size = `${s.fontSize}px`;
+    body.style.setProperty("--jpv-size", size);
+    body.style.setProperty("--jpv-line", String(s.lineHeight));
+    body.toggleClass("jpv-hide-furigana", !s.showFurigana);
+    this.applyFont();
+
+    ui.furigana.setAttribute("aria-pressed", String(!!s.showFurigana));
+    ui.size.input.value = String(s.fontSize);
+    ui.size.value.setText(size);
+    ui.line.input.value = String(s.lineHeight);
+    ui.line.value.setText(Number(s.lineHeight).toFixed(1));
+    const font = viewerFontOf(s);
+    for (const id of Object.keys(ui.fonts)) ui.fonts[id].setAttribute("aria-pressed", String(id === font));
+  }
+
+  togglePanel(open) {
+    if (open) this.hidePopup();
+    this.panelOpen = open;
+    this.ui.panel.toggleClass("jpv-hidden", !open);
+    this.ui.aa.setAttribute("aria-expanded", String(open));
+    if (open) this.holdEscape();
+    else this.releaseEscape();
+  }
+
+  /** A press anywhere else closes the panel; the Aa button has its own handler. */
+  onPress(target) {
+    if (this.panelOpen && !this.ui.panel.contains(target) && !this.ui.aa.contains(target)) this.togglePanel(false);
+  }
+
+  /* ---------- pointer ---------- */
+
+  /** Narrow screens show the popup as a sheet at the bottom: opened by tap, kept while scrolling. */
+  isSheet() {
+    return window.innerWidth <= SHEET_MAX_WIDTH;
+  }
+
+  onOver(target) {
+    if (this.isSheet() || this.panelOpen) return;
+    const span = target.closest(".jpv-kanji");
+    if (span) {
+      this.cancelHide();
+      clearTimeout(this.showTimer);
+      this.showTimer = window.setTimeout(() => this.showPopup(span), 120);
+      return;
+    }
+    const ruby = this.activeSpan && this.activeSpan.closest("ruby");
+    if (ruby && ruby.contains(target)) this.cancelHide();
+  }
+
+  /** The popup sits above the furigana, so the way to it leads through the rest of the ruby. */
+  onOut(target, to) {
+    const span = target.closest(".jpv-kanji");
+    if (span) clearTimeout(this.showTimer);
+    const word = target.closest("ruby") || span;
+    if (word && !(to && word.contains(to))) this.scheduleHide();
+  }
+
+  /**
+   * Highlighting a kanji can make the browser lay out its line again and adjust the scroll
+   * position by a pixel or two. The word stays where it was, so the popup must stay too.
+   */
+  onScroll() {
+    if (this.isSheet()) return;
+    const span = this.activeSpan;
+    if (span && Math.abs(span.getBoundingClientRect().top - this.placedTop) < 4) return;
+    this.hidePopup();
+  }
+
+  applyFont() {
+    const mincho = viewerFontOf(this.plugin.settings) === "mincho";
+    for (const el of [this.bodyEl, this.popup]) if (el) el.toggleClass("jpv-mincho", mincho);
   }
 
   /* ---------- reading position ---------- */
@@ -1373,21 +1610,30 @@ class JpViewerModal extends Modal {
   /* ---------- popup ---------- */
 
   /**
-   * While the popup is open, Esc closes the popup instead of the whole viewer:
+   * While the popup or the text panel is open, Esc closes that instead of the whole viewer:
    * a child scope on top of the modal's scope takes Esc and passes other keys on.
    */
   holdEscape() {
     const keymap = this.app && this.app.keymap;
-    if (this.popupScope || !keymap || !Scope) return;
-    this.popupScope = new Scope(this.scope);
-    this.popupScope.register([], "Escape", () => (this.hidePopup(), false));
-    keymap.pushScope(this.popupScope);
+    if (this.escapeScope || !keymap || !Scope) return;
+    this.escapeScope = new Scope(this.scope);
+    this.escapeScope.register([], "Escape", () => (this.closeTop(), false));
+    keymap.pushScope(this.escapeScope);
+  }
+
+  closeTop() {
+    if (!this.panelOpen) {
+      this.hidePopup();
+      return;
+    }
+    this.togglePanel(false);
+    this.ui.aa.focus();
   }
 
   releaseEscape() {
-    if (!this.popupScope) return;
-    this.app.keymap.popScope(this.popupScope);
-    this.popupScope = null;
+    if (!this.escapeScope) return;
+    this.app.keymap.popScope(this.escapeScope);
+    this.escapeScope = null;
   }
 
   ensurePopup() {
@@ -1396,6 +1642,7 @@ class JpViewerModal extends Modal {
     el.addEventListener("mouseenter", () => this.cancelHide());
     el.addEventListener("mouseleave", () => this.scheduleHide());
     this.popup = el;
+    this.applyFont();
     return el;
   }
 
@@ -1405,6 +1652,7 @@ class JpViewerModal extends Modal {
 
   scheduleHide() {
     clearTimeout(this.hideTimer);
+    if (this.isSheet()) return;
     this.hideTimer = window.setTimeout(() => this.hidePopup(), 250);
   }
 
@@ -1413,12 +1661,13 @@ class JpViewerModal extends Modal {
     if (this.popup) this.popup.addClass("jpv-hidden");
     if (this.activeSpan) this.activeSpan.removeClass("jpv-active");
     this.activeSpan = null;
-    this.releaseEscape();
+    if (!this.panelOpen) this.releaseEscape();
   }
 
   showPopup(span) {
     const k = span.dataset.k;
     if (!k) return;
+    if (this.panelOpen) this.togglePanel(false);
     const el = this.ensurePopup();
     this.fillPopup(el, k, span);
 
@@ -1426,58 +1675,53 @@ class JpViewerModal extends Modal {
     this.activeSpan = span;
     span.addClass("jpv-active");
     this.placePopup(span);
+    if (this.isSheet()) this.uncover(span);
     this.holdEscape();
+  }
+
+  /** Only when the sheet opens: it stays open while the reader scrolls on. */
+  uncover(span) {
+    const sheetTop = window.innerHeight - this.popup.offsetHeight;
+    const covered = span.getBoundingClientRect().bottom + 2 * POPUP_GAP - sheetTop;
+    if (covered > 0) this.scrollEl.scrollTop += covered;
   }
 
   placePopup(span) {
     const el = this.popup;
-    // Position via CSS variables (styles.css reads --jpv-x / --jpv-y)
-    const place = (x, y) => {
-      el.style.setProperty("--jpv-x", `${x}px`);
-      el.style.setProperty("--jpv-y", `${y}px`);
-    };
     el.removeClass("jpv-hidden");
-    place(0, 0);
-    const r = span.getBoundingClientRect();
-    const pw = el.offsetWidth;
-    const ph = el.offsetHeight;
-    const margin = 8;
-    let left = r.left + r.width / 2 - pw / 2;
-    left = Math.max(margin, Math.min(window.innerWidth - pw - margin, left));
-    let top = r.bottom + margin;
-    if (top + ph > window.innerHeight - margin) {
-      const above = r.top - ph - margin;
-      top = above >= margin ? above : Math.max(margin, window.innerHeight - ph - margin);
-    }
-    place(left, top);
+    if (this.isSheet()) return;
+    const kanji = span.getBoundingClientRect();
+    const ruby = span.closest("ruby");
+    const rt = ruby && ruby.querySelector("rt");
+    // A ruby can wrap onto two lines: use the furigana nearest to this kanji
+    const tops = rt
+      ? Array.from(rt.getClientRects()).sort((a, b) => Math.abs(a.bottom - kanji.top) - Math.abs(b.bottom - kanji.top))
+      : [];
+    this.placedTop = kanji.top;
+    // Position via CSS variables (styles.css reads --jpv-x / --jpv-y / --jpv-max)
+    el.style.removeProperty("--jpv-max");
+    const at = popupPlace({
+      mid: kanji.left + kanji.width / 2,
+      top: tops.length ? Math.min(kanji.top, tops[0].top) : kanji.top,
+      bottom: kanji.bottom,
+      min: this.scrollEl.getBoundingClientRect().top,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      pw: el.offsetWidth,
+      ph: el.offsetHeight,
+    });
+    el.style.setProperty("--jpv-x", `${at.x}px`);
+    el.style.setProperty("--jpv-y", `${at.y}px`);
+    el.style.setProperty("--jpv-max", `${at.max}px`);
   }
 
   fillPopup(el, k, span) {
     el.empty();
-    const info = this.plugin.kanjiData ? this.plugin.kanjiData[k] : null;
-    const s = this.plugin.settings;
-    const showMeanings = s.showMeanings;
-    const mean = info ? meaningsOf(info, meaningLangOf(s)) : null;
-    let headlineShown = false;
-
-    const head = el.createDiv({ cls: "jpv-pop-head" });
-    head.createDiv({ cls: "jpv-pop-char", text: k });
-    const meta = head.createDiv({ cls: "jpv-pop-meta" });
-    if (info && showKoreanOf(s) && info.ko && info.ko.length) {
-      meta.createDiv({ cls: "jpv-pop-ko", text: `${info.ko.join(", ")}  (${T.koReading})` });
-    } else if (mean && showMeanings && mean.list.length) {
-      // Non-Korean users: key meanings as the headline
-      meta.createDiv({ cls: "jpv-pop-headline", text: mean.list.slice(0, HEADLINE_MEANINGS).join(", ") });
-      headlineShown = true;
-    }
-    const badges = meta.createDiv({ cls: "jpv-pop-badges" });
-    const level = levelOf(this.plugin.kanjiData, k);
-    if (level) badges.createSpan({ cls: "jpv-badge", text: T.jlpt(level), attr: { title: T.jlptHint, "aria-label": T.jlptHint + " " + T.jlpt(level) } });
-    if (info && info.g) {
-      const g = info.g <= 6 ? T.gradeEdu(info.g) : info.g === 8 ? T.gradeJoyo : T.gradeJinmei;
-      badges.createSpan({ cls: "jpv-badge", text: g });
-    }
-    if (info && info.s) badges.createSpan({ cls: "jpv-badge", text: T.strokes(info.s) });
+    const main = el.createDiv({ cls: "jpv-pop-main" });
+    const current = wordAt(this.dict.entries, span.closest("ruby"));
+    if (current) this.wordRow(main, current, "jpv-pop-word");
+    this.fillKanji(main, k);
+    this.fillOtherWords(main, k, current);
 
     const store = this.plugin.store;
     if (store && isStudyKanji(k)) {
@@ -1488,42 +1732,73 @@ class JpViewerModal extends Modal {
     } else {
       this.studyBox = null;
     }
+  }
 
-    if (info) {
-      if (info.on && info.on.length) this.row(el, T.on, info.on.join("、"));
-      if (info.kun && info.kun.length) this.row(el, T.kun, info.kun.join("、"));
-      // Skip the full list when the headline already shows every meaning
-      const headlineCoversAll = headlineShown && mean.list.length <= HEADLINE_MEANINGS;
-      if (showMeanings && mean.list.length && !headlineCoversAll) {
-        this.row(el, `${T.meaning} (${mean.lang.toUpperCase()})`, mean.list.join(", "), "jpv-pop-en");
-        if (mean.lang !== "en" && info.m && info.m.length) {
-          this.row(el, `${T.meaning} (EN)`, info.m.join(", "), "jpv-pop-en");
-        }
-      }
+  fillKanji(el, k) {
+    const info = this.plugin.kanjiData ? this.plugin.kanjiData[k] : null;
+    const s = this.plugin.settings;
+    const mean = info && s.showMeanings ? meaningsOf(info, meaningLangOf(s)) : null;
+    let headlineShown = false;
+
+    const head = el.createDiv({ cls: "jpv-pop-head" });
+    head.createDiv({ cls: "jpv-pop-char", text: k, attr: JA });
+    const meta = head.createDiv({ cls: "jpv-pop-meta" });
+    if (!info) {
+      meta.createDiv({ cls: "jpv-empty", text: T.notInDict });
     } else {
-      el.createDiv({ cls: "jpv-empty", text: T.notInDict });
+      if (showKoreanOf(s) && info.ko && info.ko.length) {
+        meta.createDiv({ cls: "jpv-pop-ko", text: `${info.ko.join(", ")}  (${T.koReading})` });
+      } else if (mean && mean.list.length) {
+        // Non-Korean users: key meanings as the headline
+        meta.createDiv({ cls: "jpv-pop-headline", text: mean.list.slice(0, HEADLINE_MEANINGS).join(", ") });
+        headlineShown = true;
+      }
+      if (info.on && info.on.length) this.row(meta, T.on, info.on.join("、"), "", JA);
+      if (info.kun && info.kun.length) this.row(meta, T.kun, info.kun.join("、"), "", JA);
     }
 
-    // Words from this note that contain the kanji
-    const ruby = span.closest("ruby");
-    const ctxWord = ruby ? ruby.dataset.word : null;
-    let words = this.dict.entries.filter((e) => e.word.includes(k));
-    const rank = (e) =>
-      (e.word === ctxWord ? 0 : 10) + (e.source === "table" ? 0 : e.source === "grammar" ? 1 : 2);
-    words.sort((a, b) => rank(a) - rank(b) || a.word.length - b.word.length);
-    words = words.slice(0, 8);
+    const badges = el.createDiv({ cls: "jpv-pop-badges" });
+    const level = levelOf(this.plugin.kanjiData, k);
+    if (level) badges.createSpan({ cls: "jpv-badge", text: T.jlpt(level), attr: { title: T.jlptHint, "aria-label": T.jlptHint + " " + T.jlpt(level) } });
+    if (info && info.g) {
+      const g = info.g <= 6 ? T.gradeEdu(info.g) : info.g === 8 ? T.gradeJoyo : T.gradeJinmei;
+      badges.createSpan({ cls: "jpv-badge", text: g });
+    }
+    if (info && info.s) badges.createSpan({ cls: "jpv-badge", text: T.strokes(info.s) });
 
-    if (words.length) {
-      const sec = el.createDiv({ cls: "jpv-pop-section" });
-      sec.createDiv({ cls: "jpv-pop-section-title", text: T.noteWords });
-      for (const w of words) {
-        const row = sec.createDiv({ cls: "jpv-word" });
-        row.createSpan({ cls: "jpv-word-jp", text: w.word });
-        if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading });
-        if (w.pos) row.createSpan({ cls: "jpv-word-pos", text: w.pos });
-        if (w.meaning) row.createSpan({ cls: "jpv-word-mean", text: w.meaning });
+    // Skip the full list when the headline already shows every meaning
+    const headlineCoversAll = headlineShown && mean.list.length <= HEADLINE_MEANINGS;
+    if (mean && mean.list.length && !headlineCoversAll) {
+      this.row(el, `${T.meaning} (${mean.lang.toUpperCase()})`, mean.list.join(", "), "jpv-pop-en");
+      if (mean.lang !== "en" && info.m && info.m.length) {
+        this.row(el, `${T.meaning} (EN)`, info.m.join(", "), "jpv-pop-en");
       }
     }
+  }
+
+  /** Words from this note that contain the kanji, without the one shown on top. */
+  fillOtherWords(el, k, current) {
+    const rank = (e) => (e.source === "table" ? 0 : e.source === "grammar" ? 1 : 2);
+    // The bracketed part alone (申込 of 申込み) is not another word either, unless the note gives it a meaning
+    const isCurrent = (e) =>
+      current &&
+      (e === current.entry || (!e.meaning && e.word === current.own.base && e.reading === current.own.rt));
+    const words = this.dict.entries
+      .filter((e) => e.word.includes(k) && !isCurrent(e))
+      .sort((a, b) => rank(a) - rank(b) || a.word.length - b.word.length)
+      .slice(0, MAX_OTHER_WORDS);
+    if (!words.length) return;
+    const sec = el.createDiv({ cls: "jpv-pop-section" });
+    sec.createDiv({ cls: "jpv-pop-section-title", text: current ? T.otherWords : T.noteWords });
+    for (const w of words) this.wordRow(sec, w, "jpv-word");
+  }
+
+  wordRow(el, w, cls) {
+    const row = el.createDiv({ cls });
+    row.createSpan({ cls: "jpv-word-jp", text: w.word, attr: JA });
+    if (w.reading) row.createSpan({ cls: "jpv-word-reading", text: w.reading, attr: JA });
+    if (w.pos) row.createSpan({ cls: "jpv-word-pos", text: w.source === "grammar" ? T.grammar : w.pos });
+    if (w.meaning) row.createSpan({ cls: "jpv-word-mean", text: w.meaning });
   }
 
   /** ☆ / ★ button, and the status buttons once the kanji is in the list. */
@@ -1560,14 +1835,19 @@ class JpViewerModal extends Modal {
     if (this.activeSpan && this.popup) this.placePopup(this.activeSpan);
   }
 
-  row(el, label, value, cls) {
+  row(el, label, value, cls, attr) {
     const r = el.createDiv({ cls: "jpv-pop-row" });
     r.createSpan({ cls: "jpv-pop-label", text: label });
-    r.createSpan({ cls: cls || "", text: value });
+    r.createSpan({ cls: cls || "", text: value, attr: attr || {} });
+  }
+
+  /** Obsidian detaches the viewer before onClose, and a detached element has no scroll position. */
+  close() {
+    this.saveScroll();
+    super.close();
   }
 
   onClose() {
-    this.saveScroll();
     this.releaseEscape();
     clearTimeout(this.showTimer);
     clearTimeout(this.hideTimer);
@@ -2252,6 +2532,17 @@ class JpViewerSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName(T.sFont)
+      .setDesc(T.sFontDesc)
+      .addDropdown((d) => {
+        for (const [id, label] of Object.entries(T.fonts)) d.addOption(id, label);
+        d.setValue(viewerFontOf(s)).onChange((v) => {
+          s.viewerFont = v;
+          save();
+        });
+      });
+
+    new Setting(containerEl)
       .setName(T.sFurigana)
       .setDesc(T.sFuriganaDesc)
       .addToggle((t) =>
@@ -2355,6 +2646,8 @@ module.exports.__test = {
   mergeStudy,
   isStudyKanji,
   buildNoteDictionary,
+  wordAt,
+  popupPlace,
   wheelZoomStep,
   rememberScroll,
   scrollRatioOf,
@@ -2366,6 +2659,7 @@ module.exports.__test = {
   meaningsOf,
   meaningLangOf,
   showKoreanOf,
+  viewerFontOf,
   STRINGS,
   DEFAULT_SETTINGS,
   EMBEDDED_KANJI,
